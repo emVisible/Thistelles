@@ -41,6 +41,13 @@ try:
 except Exception:
     _QUARTZ_OK = False
 
+# 定向投递：把按键直接发给记下的那个进程，而不是「谁在前台谁收到」。
+# 老系统 / 少了这个符号时保持 None，退回 HID 全局投递。
+try:
+    from Quartz import CGEventPostToPid
+except Exception:
+    CGEventPostToPid = None
+
 
 _AX_PROMPT = None
 try:
@@ -74,22 +81,36 @@ def accessibility_trusted(prompt: bool = True) -> bool:
         return False
 
 
-def paste_at_cursor() -> bool:
-    """Synthesize Cmd+V. Returns True if events were posted."""
+def paste_at_cursor(pid: int = 0) -> bool:
+    """Synthesize Cmd+V. Returns True if events were posted.
+
+    pid > 0 时把按下/抬起直接发给那个进程（CGEventPostToPid）：听写结束时
+    前台可能已经换了，按键不该跟着新前台走进别的应用。
+    pid 为 0（或系统没有 CGEventPostToPid）时仍是 HID 全局投递。
+    PostToPid 自己失败就返回 False——绝不改投 HID，那会打进别人的窗口。
+    """
     if not _QUARTZ_OK:
         logger.error("paste: Quartz unavailable")
         return False
+    targeted = pid > 0 and CGEventPostToPid is not None
+    if pid > 0 and CGEventPostToPid is None:
+        logger.warning("paste: CGEventPostToPid unavailable, falling back to HID (pid=%s)", pid)
     try:
         down_v = CGEventCreateKeyboardEvent(None, _VK_V, True)
         up_v = CGEventCreateKeyboardEvent(None, _VK_V, False)
         CGEventSetFlags(down_v, kCGEventFlagMaskCommand)
         CGEventSetFlags(up_v, kCGEventFlagMaskCommand)
-        CGEventPost(kCGHIDEventTap, down_v)
-        time.sleep(0.01)
-        CGEventPost(kCGHIDEventTap, up_v)
+        if targeted:
+            CGEventPostToPid(pid, down_v)
+            time.sleep(0.01)
+            CGEventPostToPid(pid, up_v)
+        else:
+            CGEventPost(kCGHIDEventTap, down_v)
+            time.sleep(0.01)
+            CGEventPost(kCGHIDEventTap, up_v)
         return True
     except Exception:
-        logger.exception("paste: failed to post events")
+        logger.exception("paste: failed to post events (pid=%s)", pid)
         return False
 
 
@@ -122,8 +143,10 @@ def landed(eff: str) -> bool:
     return eff in ("clipboard", "paste", "both")
 
 
-def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
+def deliver(text: str, mode: str, delay_ms: int, pid: int = 0) -> tuple[bool, str]:
     """Deliver text per output mode.
+
+    pid 是调用方在动手前记下的目标进程；0 表示用当时的前台（原来的行为）。
 
     Returns (pasted, effective_mode). Clipboard always ends up with a usable
     result: in 'both' it keeps the text; in 'paste' the previous clipboard
@@ -145,7 +168,7 @@ def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
         return False, "clipboard"
 
     time.sleep(delay_ms / 1000.0)
-    pasted = paste_at_cursor()
+    pasted = paste_at_cursor(pid)
 
     if mode == "both":
         return pasted, "both"

@@ -878,6 +878,15 @@ class VoiceInputApp(rumps.App):
             logger.debug("front app unavailable", exc_info=True)
             return "", ""
 
+    def _front_app_pid(self) -> int:
+        try:
+            from . import palette
+
+            return int(palette.front_app_pid())
+        except Exception:
+            logger.debug("front app pid unavailable", exc_info=True)
+            return 0
+
     def _output_text(self, text, origin, target=None, min_delay=0):
         """写入历史，再按现有输出方式投递。投递放到后台，避免卡住菜单。"""
         if target:
@@ -886,6 +895,14 @@ class VoiceInputApp(rumps.App):
             app_id, app_name = self._front_app()
         hist.add(text, self._config["history_limit"])
         self._last_text = text
+        # 目标 pid 必须在线程起来前记下：线程里再取的是「那时」的前台，
+        # 而用户可能已经切走了，按键会跟着新前台进别的应用。
+        # 面板送出时用它打开面板时捕获的 pid；其余场景用此刻的前台。
+        palette = getattr(self, "_palette", None)
+        if target and palette is not None:
+            target_pid = int(getattr(palette, "_target_pid", 0) or 0)
+        else:
+            target_pid = self._front_app_pid()
         # 按前台应用覆盖投递方式（ADR 020）。查不到就退回全局 output_mode，
         # bundle id 精确匹配——猜错会把话粘进密码框。
         # 与面板标题共用 route_for：标题说「仅复制」，这里就只复制。
@@ -897,7 +914,7 @@ class VoiceInputApp(rumps.App):
 
         def worker():
             try:
-                pasted, eff = ins.deliver(text, mode, delay)
+                pasted, eff = ins.deliver(text, mode, delay, target_pid)
             except Exception:
                 logger.exception("deliver failed")
                 # 投递炸了不等于没听清：文案必须说「没插进去」，别让人以为要重说。
@@ -997,6 +1014,8 @@ class VoiceInputApp(rumps.App):
         if not text:
             return
         app_id, app_name = self._front_app()
+        # 点菜单的这一刻就记下 pid：线程里再取会跟着后来的前台跑。
+        target_pid = self._front_app_pid()
         # 终端只复制：route_for 按 bundle id 精确匹配，Terminal 路由就是 clipboard。
         mode = cfg.route_for(self._config, app_id)
         logger.info(
@@ -1006,7 +1025,7 @@ class VoiceInputApp(rumps.App):
 
         def worker():
             try:
-                pasted, eff = ins.deliver(text, mode, delay)
+                pasted, eff = ins.deliver(text, mode, delay, target_pid)
             except Exception:
                 logger.exception("reinsert failed")
                 self._queue.put(("notify_insert_failed", None))

@@ -2,6 +2,24 @@ Changelog
 
 ## [Unreleased]
 
+### Fixed（Cmd+V 定向发给记下的 pid）
+
+- **按键跟着新前台走**。`CGEventPost(kCGHIDEventTap, ...)` 是全局投递：
+  听写结束时用户若已切到别的应用，Cmd+V 就进了新前台，原来的目标反而没收到。
+  面板已经把焦点还给 pid，按键却还不认它
+- `paste_at_cursor(pid=0)`：`pid > 0` 时按下与抬起都用 `CGEventPostToPid(pid, event)`，
+  不再调用 `CGEventPost`；`pid == 0` 或系统没有 `CGEventPostToPid` 时保持
+  `kCGHIDEventTap`。`PostToPid` 抛错返回 `False`——**绝不改投 HID**，那会打进别的应用
+- `deliver(text, mode, delay_ms, pid=0)` 把 `pid` 传给 `paste_at_cursor`；
+  clipboard 模式仍不触发粘贴
+- `main._output_text` 在起线程之前记下 pid：面板送出用打开面板时捕获的
+  `_target_pid`，其余场景用此刻的 `front_app_pid()`；拿不到为 0。
+  `_on_history_reinsert` 在点菜单时记 `front_app_pid()`。线程里不再重取前台
+- 未改 `_RESTORE_DELAY_S`（仍 0.6）、代序号与「剪贴板仍是刚贴出的那句才写回」、
+  `reverted` / `landed` / `pipe.record` 的时机，以及 `tok.py`
+- 测试：`test_inserter` 11 → 20（Quartz 符号用 mock 注入，宿主机没 pyobjc 也能跑），
+  `test_routing` 31 → 34。验证改回「不传 pid」会红
+
 ### Fixed（没贴上的句子不再进账本）
 
 - **`deliver` 分不清「写回了」和「留在剪贴板上」**。`paste` 模式事件没发出去、

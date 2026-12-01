@@ -15,7 +15,7 @@ class InserterTest(unittest.TestCase):
             mock.patch.object(ins, "get_clipboard", side_effect=lambda: self.clipboard.get("v")),
             mock.patch.object(ins, "set_clipboard", side_effect=lambda t: self.clipboard.__setitem__("v", t)),
             mock.patch.object(
-                ins, "paste_at_cursor", side_effect=lambda: self.paste_calls.append(1) or True
+                ins, "paste_at_cursor", side_effect=lambda pid=0: self.paste_calls.append(pid) or True
             ),
             # 权限状态是平台相关的环境依赖，测试中显式注入而非依赖宿主机
             mock.patch.object(ins, "accessibility_trusted", return_value=True),
@@ -135,6 +135,99 @@ class InserterTest(unittest.TestCase):
             pasted, eff = self._run("both")
         self.assertEqual((pasted, eff), (False, "both"))
         self.assertEqual(self.clipboard["v"], "hello")
+
+
+class PasteTargetTest(unittest.TestCase):
+    """按键要发给记下的那个 pid，而不是「谁在前台谁收到」。
+
+    不碰真实 Quartz：这里替换的是模块里的符号（inserter 在导入时绑定）。
+    宿主机的 venv 没有 pyobjc 时这些符号根本不存在，所以一律 create=True。
+    """
+
+    HID = "HID-TAP-SENTINEL"
+
+    def setUp(self):
+        self.posts = []
+        self.targeted = []
+        self.post_to_pid = mock.Mock(side_effect=lambda pid, ev: self.targeted.append(pid))
+
+        patchers = [
+            mock.patch.object(ins, "_QUARTZ_OK", True, create=True),
+            mock.patch.object(
+                ins, "CGEventCreateKeyboardEvent",
+                side_effect=lambda *a: object(), create=True,
+            ),
+            mock.patch.object(ins, "CGEventSetFlags", side_effect=lambda *a: None, create=True),
+            mock.patch.object(
+                ins, "kCGEventFlagMaskCommand", 1 << 20, create=True
+            ),
+            mock.patch.object(
+                ins, "CGEventPost",
+                side_effect=lambda tap, ev: self.posts.append(tap), create=True,
+            ),
+            mock.patch.object(ins, "CGEventPostToPid", self.post_to_pid, create=True),
+            mock.patch.object(ins, "kCGHIDEventTap", self.HID, create=True),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_pid_posts_only_to_that_pid(self):
+        self.assertTrue(ins.paste_at_cursor(42))
+        # 按下 + 抬起都定向到 42，一次 HID 都不能有——HID 会打进新前台。
+        self.assertEqual(self.targeted, [42, 42])
+        self.assertEqual(self.posts, [])
+        for call in self.post_to_pid.call_args_list:
+            self.assertEqual(call.args[0], 42)
+
+    def test_zero_pid_posts_to_hid(self):
+        self.assertTrue(ins.paste_at_cursor(0))
+        self.assertEqual(self.posts, [self.HID, self.HID])
+        self.assertEqual(self.targeted, [])
+        self.post_to_pid.assert_not_called()
+
+    def test_default_argument_is_global_hid(self):
+        self.assertTrue(ins.paste_at_cursor())
+        self.assertEqual(self.posts, [self.HID, self.HID])
+        self.post_to_pid.assert_not_called()
+
+    def test_missing_symbol_falls_back_to_hid(self):
+        # 老系统没有 CGEventPostToPid：保持原来的全局投递。
+        with mock.patch.object(ins, "CGEventPostToPid", None):
+            self.assertTrue(ins.paste_at_cursor(42))
+        self.assertEqual(self.posts, [self.HID, self.HID])
+
+    def test_post_to_pid_error_never_reroutes_to_hid(self):
+        # 定向投递失败 ≠ 改成全局投递：那会把按键打进别的应用。
+        self.post_to_pid.side_effect = RuntimeError("pid gone")
+        self.assertFalse(ins.paste_at_cursor(42))
+        self.assertEqual(self.posts, [])
+
+    def test_deliver_forwards_pid_in_paste_mode(self):
+        calls = []
+        with mock.patch.object(ins, "accessibility_trusted", return_value=True), \
+             mock.patch.object(ins, "get_clipboard", return_value=None), \
+             mock.patch.object(ins, "set_clipboard", return_value=True), \
+             mock.patch.object(
+                 ins, "paste_at_cursor",
+                 side_effect=lambda pid=0: calls.append(pid) or True,
+             ):
+            pasted, eff = ins.deliver("hello", "paste", 1, pid=42)
+        self.assertEqual((pasted, eff), (True, "paste"))
+        self.assertEqual(calls, [42])
+
+    def test_deliver_clipboard_mode_never_pastes_with_pid(self):
+        calls = []
+        with mock.patch.object(ins, "accessibility_trusted", return_value=True), \
+             mock.patch.object(ins, "get_clipboard", return_value=None), \
+             mock.patch.object(ins, "set_clipboard", return_value=True), \
+             mock.patch.object(
+                 ins, "paste_at_cursor",
+                 side_effect=lambda pid=0: calls.append(pid) or True,
+             ):
+            pasted, eff = ins.deliver("hello", "clipboard", 1, pid=42)
+        self.assertEqual((pasted, eff), (False, "clipboard"))
+        self.assertEqual(calls, [])
 
 
 class LandedTest(unittest.TestCase):

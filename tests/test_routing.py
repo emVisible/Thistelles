@@ -335,7 +335,8 @@ class DeliverLedgerGate(unittest.TestCase):
         self.loop = []
         self.self_obj = None
 
-    def _run_output_text(self, deliver_result, mode="paste", raises=None):
+    def _run_output_text(self, deliver_result, mode="paste", raises=None, *,
+                         target=None, palette=None, front_pids=(777, 888)):
         import sys
 
         sys.path.insert(0, str(ROOT))
@@ -363,9 +364,16 @@ class DeliverLedgerGate(unittest.TestCase):
 
         Queue.outer = self
         deliver_calls = []
+        # 每次调用都换一个值：线程里若重新取前台，拿到的就是第二个，
+        # 于是「必须用线程前记下的那个」这条断言会红。
+        pid_reads = []
 
-        def deliver(text, m, delay):
-            deliver_calls.append((text, m, delay))
+        def front_app_pid():
+            pid_reads.append(front_pids[min(len(pid_reads), len(front_pids) - 1)])
+            return pid_reads[-1]
+
+        def deliver(text, m, delay, pid=0):
+            deliver_calls.append((text, m, delay, pid))
             if raises:
                 raise raises
             return deliver_result
@@ -383,18 +391,22 @@ class DeliverLedgerGate(unittest.TestCase):
             "logger": types.SimpleNamespace(
                 info=lambda *a, **k: None,
                 exception=lambda *a, **k: None,
+                debug=lambda *a, **k: None,
             ),
             "threading": types.SimpleNamespace(Thread=SyncThread),
         }
+        self.pid_reads = pid_reads
         self.self_obj = type("App", (), {
             "_config": {"history_limit": 100, "output_mode": "paste",
                         "paste_delay_ms": 120},
             "_front_app": lambda _s: ("com.example.app", "Mail"),
+            "_front_app_pid": lambda _s: front_app_pid(),
             "_queue": Queue(),
             "_last_text": "",
+            "_palette": palette,
         })()
         exec(compile(ast.Module(body=[seg], type_ignores=[]), "<_output_text>", "exec"), ns)
-        ns["_output_text"](self.self_obj, "hello", "voice")
+        ns["_output_text"](self.self_obj, "hello", "voice", target)
         return deliver_calls
 
     def test_reverted_records_nothing(self):
@@ -482,6 +494,145 @@ class DeliverLedgerGate(unittest.TestCase):
                 bodies.extend(ast.walk(stmt) for stmt in n.body)
         flat = [c for group in bodies for c in group]
         self.assertIn(record_call, flat, "record 应包在 `if ins.landed(eff):` 里")
+
+
+class DeliverPidWiring(unittest.TestCase):
+    """按键要发给动手前记下的 pid，不是线程里重新取的前台。
+
+    `front_app_pid` 每次调用都返回不同的值：只要实现改成在线程里取，
+    断言就会拿到第二个 pid 而变红。
+    """
+
+    def setUp(self):
+        self.src = (ROOT / "thistelles" / "main.py").read_text(encoding="utf-8")
+
+    def _exec_output_text(self, *, target=None, palette=None, pids=(777, 888)):
+        import sys
+
+        sys.path.insert(0, str(ROOT))
+        from thistelles import inserter
+
+        tree = ast.parse(self.src)
+        fn = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "_output_text"
+        )
+        seg = ast.parse(textwrap.dedent(ast.get_source_segment(self.src, fn))).body[0]
+        ast.fix_missing_locations(seg)
+
+        class SyncThread:
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        class Queue:
+            def put(self, item):
+                pass
+
+        reads, calls = [], []
+
+        def front_app_pid():
+            reads.append(pids[min(len(reads), len(pids) - 1)])
+            return reads[-1]
+
+        def deliver(text, m, delay, pid=0):
+            calls.append((text, m, delay, pid))
+            return True, "paste"
+
+        ns = {
+            "hist": types.SimpleNamespace(add=lambda t, l: None),
+            "pipe": types.SimpleNamespace(record=lambda *a: None),
+            "cfg": types.SimpleNamespace(route_for=lambda c, b: "paste"),
+            "ins": types.SimpleNamespace(deliver=deliver, landed=inserter.landed),
+            "logger": types.SimpleNamespace(
+                info=lambda *a, **k: None,
+                exception=lambda *a, **k: None,
+                debug=lambda *a, **k: None,
+            ),
+            "threading": types.SimpleNamespace(Thread=SyncThread),
+        }
+        app = type("App", (), {
+            "_config": {"history_limit": 100, "output_mode": "paste",
+                        "paste_delay_ms": 120},
+            "_front_app": lambda _s: ("com.example.app", "Mail"),
+            "_front_app_pid": lambda _s: front_app_pid(),
+            "_queue": Queue(),
+            "_last_text": "",
+            "_palette": palette,
+        })()
+        exec(compile(ast.Module(body=[seg], type_ignores=[]), "<_output_text>", "exec"), ns)
+        ns["_output_text"](app, "hello", "voice", target)
+        return reads, calls
+
+    def test_voice_uses_pid_read_before_thread_starts(self):
+        reads, calls = self._exec_output_text()
+        # 只读一次，且是记下的那个（777），不是线程里重新取的 888。
+        self.assertEqual(reads, [777], "pid 必须在线程起来前取一次")
+        self.assertEqual(calls[0][3], 777, "deliver 必须收到线程前记下的 pid")
+
+    def test_palette_uses_captured_target_pid(self):
+        class FakePalette:
+            _target_pid = 5150
+
+        reads, calls = self._exec_output_text(
+            target=("com.example.app", "Mail"), palette=FakePalette()
+        )
+        self.assertEqual(reads, [], "面板送出应复用打开面板时记下的 pid")
+        self.assertEqual(calls[0][3], 5150)
+
+    def test_reinsert_uses_pid_read_when_clicked(self):
+        tree = ast.parse(self.src)
+        fn = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "_on_history_reinsert"
+        )
+        seg = ast.parse(textwrap.dedent(ast.get_source_segment(self.src, fn))).body[0]
+        ast.fix_missing_locations(seg)
+
+        class SyncThread:
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        class Queue:
+            def put(self, item):
+                pass
+
+        reads, calls = [], []
+
+        def front_app_pid():
+            reads.append((777, 888)[min(len(reads), 1)])
+            return reads[-1]
+
+        def deliver(text, m, delay, pid=0):
+            calls.append((text, m, delay, pid))
+            return True, "paste"
+
+        ns = {
+            "pipe": types.SimpleNamespace(),
+            "cfg": types.SimpleNamespace(route_for=lambda c, b: "paste"),
+            "ins": types.SimpleNamespace(deliver=deliver, landed=lambda eff: True),
+            "logger": types.SimpleNamespace(
+                info=lambda *a, **k: None,
+                exception=lambda *a, **k: None,
+                debug=lambda *a, **k: None,
+            ),
+            "threading": types.SimpleNamespace(Thread=SyncThread),
+        }
+        app = type("App", (), {
+            "_config": {"paste_delay_ms": 120, "output_mode": "paste"},
+            "_front_app": lambda _s: ("com.example.app", "Mail"),
+            "_front_app_pid": lambda _s: front_app_pid(),
+            "_queue": Queue(),
+            "_last_text": "hello",
+        })()
+        exec(compile(ast.Module(body=[seg], type_ignores=[]), "<_on_history_reinsert>", "exec"), ns)
+        ns["_on_history_reinsert"](app, None)
+        self.assertEqual(calls[0][3], 777, "重投必须用点菜单时记下的 pid")
 
 
 if __name__ == "__main__":
