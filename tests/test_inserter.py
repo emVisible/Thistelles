@@ -68,6 +68,34 @@ class InserterTest(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(self.clipboard["v"], "hello")
 
+    def test_restore_leaves_newer_clipboard_alone(self):
+        # 等待期间剪贴板被别人换掉了：醒来时该留下新内容，而不是写回 previous。
+        self.clipboard["v"] = "previous"
+        old_delay = ins._RESTORE_DELAY_S
+        ins._RESTORE_DELAY_S = 0.05
+        try:
+            pasted, eff = self._run("paste")
+            self.assertEqual((pasted, eff), (True, "paste"))
+            self.clipboard["v"] = "user typed something else"
+            time.sleep(0.2)
+        finally:
+            ins._RESTORE_DELAY_S = old_delay
+        self.assertEqual(self.clipboard["v"], "user typed something else")
+
+    def test_second_paste_supersedes_first_restore(self):
+        # 连续两次粘贴：第一次的写回线程必须放弃，最终留下第二次的 prev
+        # （也就是第一次贴出的句子），不能被第一次线程换回更早的内容。
+        self.clipboard["v"] = "zero"
+        old_delay = ins._RESTORE_DELAY_S
+        ins._RESTORE_DELAY_S = 0.05
+        try:
+            ins.deliver("one", "paste", 1)
+            ins.deliver("two", "paste", 1)
+            time.sleep(0.3)
+        finally:
+            ins._RESTORE_DELAY_S = old_delay
+        self.assertEqual(self.clipboard["v"], "one")
+
     def test_failed_paste_puts_previous_clipboard_back_immediately(self):
         # 粘贴事件没发出去：文字没到光标处，剪贴板里也不该留着它。
         # 写回必须是同步的——0.6 秒线程是给「粘贴成功后还原」用的，

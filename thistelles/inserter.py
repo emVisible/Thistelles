@@ -6,6 +6,7 @@ which requires Accessibility permission (already required for global hotkeys).
 
 import logging
 import subprocess
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -13,6 +14,20 @@ logger = logging.getLogger(__name__)
 _VK_V = 0x09  # kVK_ANSI_V
 _PASTE_SETTLE_S = 0.15
 _RESTORE_DELAY_S = 0.6
+
+# 每次 deliver 开始都推进一代。成功粘贴后延迟写回的线程若发现自己不是
+# 最新一代，说明已经有一次更新的投递动过剪贴板，它必须直接放弃，
+# 不能拿更早记下的内容去盖掉新的。
+_generation_lock = threading.Lock()
+_deliver_generation = 0
+
+
+def _bump_generation() -> int:
+    global _deliver_generation
+    with _generation_lock:
+        _deliver_generation += 1
+        return _deliver_generation
+
 
 try:
     from Quartz import (
@@ -117,9 +132,11 @@ def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
     so the text is nowhere. See landed().
     """
     if not accessibility_trusted(prompt=False):
+        _bump_generation()
         set_clipboard(text)
         return False, "clipboard"
 
+    generation = _bump_generation()
     prev_clipboard = get_clipboard()
     set_clipboard(text)
 
@@ -136,10 +153,22 @@ def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
     if pasted and mode == "paste":
         def restore():
             time.sleep(_RESTORE_DELAY_S)
-            if prev_clipboard:
-                set_clipboard(prev_clipboard)
+            # 更新的投递已经开始：更早的那份 prev 已经过时，
+            # 直接放弃，别去盖掉它刚刚放上去的东西。
+            with _generation_lock:
+                if generation != _deliver_generation:
+                    return
+            if not prev_clipboard:
+                return
+            # 这期间用户或别的程序换了剪贴板：不是我们贴出的那句，
+            # 就留下现在的内容，不写回。
+            if get_clipboard() != text:
+                return
+            with _generation_lock:
+                if generation != _deliver_generation:
+                    return
+            set_clipboard(prev_clipboard)
 
-        import threading
         threading.Thread(target=restore, daemon=True).start()
         return True, "paste"
 
