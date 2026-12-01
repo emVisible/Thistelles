@@ -39,7 +39,7 @@ from Quartz import CGColorCreateGenericRGB
 
 from . import config as cfg
 from . import pipe, tok, waveform
-from .keymap import FLAG_ALT, FLAG_CMD, FLAG_SHIFT
+from .keymap import FLAG_ALT, FLAG_CMD, FLAG_CTRL, FLAG_SHIFT, edit_action
 
 try:
     from AppKit import NSApplicationActivateIgnoringOtherApps
@@ -215,6 +215,30 @@ class SlipText(NSTextView):
             logger.exception("palette: key failed")
             return
         objc.super(SlipText, self).keyDown_(event)
+
+    # 菜单栏应用没有编辑菜单，⌘C/⌘X/⌘V/⌘A/⌘Z 没有菜单项替它们收键。
+    # NSTextView 的编辑动作本来靠菜单项接住这些组合键，这里直接认领。
+    _DIRECT_EDITS = ("selectAll", "copy", "cut", "paste")
+
+    def performKeyEquivalent_(self, event):
+        flags = int(event.modifierFlags())
+        cmd = bool(flags & FLAG_CMD)
+        # 只认 ⌘（可以叠 ⇧）。⌃/⌥ 一起按下时不抢，交给 super。
+        if cmd and not (flags & (FLAG_CTRL | FLAG_ALT)):
+            action = edit_action(int(event.keyCode()), shift=bool(flags & FLAG_SHIFT))
+            if action is not None and self._run_edit(action):
+                return True
+        return objc.super(SlipText, self).performKeyEquivalent_(event)
+
+    def _run_edit(self, action):
+        if action in self._DIRECT_EDITS:
+            method = getattr(self, action + "_", None)
+            if method is None:
+                return False
+            method(None)
+            return True
+        # undo:/redo: 由响应链上的 NSWindow 实现，走标准的响应链派发。
+        return bool(self.tryToPerform_with_(action + ":", None))
 
 
 class Palette(NSObject):

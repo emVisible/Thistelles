@@ -70,5 +70,29 @@ class BaseCharFromVkTest(unittest.TestCase):
             self.assertIn(ch, set(km.VK_TO_CHAR.values()), ch)
 
 
+class EditActionTest(unittest.TestCase):
+    def test_cmd_letters(self):
+        self.assertEqual(km.edit_action(km.vk_for_char("a")), "selectAll")
+        self.assertEqual(km.edit_action(km.vk_for_char("c")), "copy")
+        self.assertEqual(km.edit_action(km.vk_for_char("x")), "cut")
+        self.assertEqual(km.edit_action(km.vk_for_char("v")), "paste")
+
+    def test_z_undo_and_shift_z_redo(self):
+        z = km.vk_for_char("z")
+        self.assertEqual(km.edit_action(z), "undo")
+        self.assertEqual(km.edit_action(z, shift=True), "redo")
+
+    def test_shift_does_not_change_other_letters(self):
+        self.assertEqual(km.edit_action(km.vk_for_char("c"), shift=True), "copy")
+
+    def test_non_edit_keys_none(self):
+        # 方向键 123/124/125/126、Esc=53、Tab=48、回车=36 都不归编辑动作管
+        for code in (123, 124, 125, 126, 53, 48, 36, None):
+            self.assertIsNone(km.edit_action(code), code)
+
+    def test_plain_letters_none(self):
+        self.assertIsNone(km.edit_action(km.vk_for_char("b")))
+
+
 if __name__ == "__main__":
     unittest.main()

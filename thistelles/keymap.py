@@ -49,6 +49,31 @@ def vk_for_char(ch: str) -> int | None:
     return CHAR_TO_VK.get(ch)
 
 
+# ⌘ 编辑键 → NSTextView 自己的动作名。
+# 菜单栏应用没有编辑菜单，Cmd+C/V/X/A/Z 没人接，面板得自己认领。
+_EDIT_ACTIONS = {
+    CHAR_TO_VK["a"]: "selectAll",
+    CHAR_TO_VK["c"]: "copy",
+    CHAR_TO_VK["x"]: "cut",
+    CHAR_TO_VK["v"]: "paste",
+}
+
+
+def edit_action(keycode, shift=False) -> str | None:
+    """虚拟键码 + shift → 编辑动作名；不是这几个键返回 None。
+
+    只用 VK_TO_CHAR 里已有的键码：a 全选、c 复制、x 剪切、v 粘贴，
+    z 撤销、⇧z 重做。返回值就是 NSTextView 的方法名去掉下划线。
+    """
+    try:
+        code = int(keycode)
+    except (TypeError, ValueError):
+        return None
+    if code == CHAR_TO_VK["z"]:
+        return "redo" if shift else "undo"
+    return _EDIT_ACTIONS.get(code)
+
+
 # 与 Quartz kCGEventFlagMask* 位一致（NSEvent 设备无关修饰位同源）
 MOD_FLAGS = {"cmd": FLAG_CMD, "ctrl": FLAG_CTRL, "alt": FLAG_ALT, "shift": FLAG_SHIFT}
 
