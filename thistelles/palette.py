@@ -38,7 +38,7 @@ from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
 from Quartz import CGColorCreateGenericRGB
 
 from . import config as cfg
-from . import pipe, tok, waveform
+from . import pipe, snippets, tok, waveform
 from .keymap import (
     FLAG_ALT,
     FLAG_CMD,
@@ -79,6 +79,7 @@ _RETURN = (36, 76)
 _DELETE = (51, 117)  # Backspace / Forward Delete
 _ESCAPE = 53
 _TAB = 48
+_SPACE = 49
 _DOWN = 125
 _UP = 126
 _ROW_H = 34
@@ -433,6 +434,13 @@ class Palette(NSObject):
                 return True
             # NAV_PASS：光标不在末尾或还没有候选，交给 NSTextView 自己移动。
             return False
+        # 空格展开片段：光标前正好是一个记号时，把它换成模板，空格不进正文。
+        # 只认没有修饰键的空格，其余情况全交给 NSTextView 或输入法。
+        if code == _SPACE:
+            if self._expand_snippet(shift=shift, ctrl=bool(flags & FLAG_CTRL),
+                                    alt=alt, cmd=cmd):
+                return True
+            return False
         # ⌥⌫ / ⌥⌦：按「词或字」删一段（tok.delete_span）。
         # 放在 Tab 之前，因为这两个键与补全无关，先处理能少一次判断。
         if code in _DELETE and not cmd:
@@ -498,6 +506,56 @@ class Palette(NSObject):
                 )
             return True
         return False
+
+    def _expand_snippet(self, shift, ctrl, alt, cmd):
+        """光标前正好一个记号时按空格，就地把记号换成模板。
+
+        不该展开的情况（带修饰键、输入法有标记文本、有选区、已在历史里、
+        光标前不像记号）一律返回 False，空格交给 NSTextView 或输入法；
+        形状不像记号时不读片段文件。
+        """
+        if self.slip is None or self._pick is not None:
+            return False
+        if shift or ctrl or alt or cmd:
+            return False
+        if self.slip.hasMarkedText():
+            return False
+        span = self.slip.selectedRange()
+        if int(span.length) != 0:
+            return False
+        plain = self._plain()
+        cursor = int(span.location)
+        found = snippets.find_token(plain, cursor)
+        if found is None:
+            return False
+        table = snippets.load_snippets()
+        if not table:
+            return False
+        result = snippets.expand_at(plain, cursor, table)
+        if result is None:
+            return False
+        new_text, new_cursor = result
+        start, _ = found
+        length = len(new_text) - len(plain) + (cursor - start)
+        replacement = new_text[start:start + length]
+        # 走文本存储的正常编辑通知，不整段重写：这样面板里按一次 ⌘Z 能回到 `;addr`。
+        rng = (start, cursor - start)
+        if not self.slip.shouldChangeTextInRange_replacementString_(rng, replacement):
+            return False
+        self._mute = True
+        try:
+            storage = self.slip.textStorage()
+            storage.replaceCharactersInRange_withString_(rng, replacement)
+            storage.setAttributes_range_(self._typing, (start, length))
+            self.slip.didChangeText()
+            self.slip.setSelectedRange_((new_cursor, 0))
+            self.slip.scrollRangeToVisible_((new_cursor, 0))
+        finally:
+            self._mute = False
+        # 灰色后缀只在「选区长度 0 且光标在全文末尾」时出现，
+        # 摆好光标之后再刷新，别留下按末尾算出的后缀。
+        self._refresh_rows()
+        return True
 
     def returnReleased(self):
         """回车抬起：撤掉计时，不补送。"""
