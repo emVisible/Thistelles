@@ -108,6 +108,41 @@ def return_key_action(shift, cmd, marked, has_pick, repeat) -> str:
     return RETURN_ARM
 
 
+# 上下键在历史候选里的走向，纯函数判定，palette 负责执行。
+NAV_PASS = "pass"    # 交给 NSTextView：在正文里移动
+NAV_ENTER = "enter"  # 从正文进历史，选中第 0 条
+NAV_NEXT = "next"    # 历史里往下一条
+NAV_STAY = "stay"    # 已在历史最后一条，往下停住
+NAV_PREV = "prev"    # 历史里往上一条
+NAV_EXIT = "exit"    # 历史第 0 条往上：退出历史回到输入框
+
+
+def nav_key_action(delta, at_end, n_rows, pick) -> str:
+    """上下键该做什么，纯函数。
+
+    - delta：+1 下键、-1 上键
+    - at_end：选区在正文末尾（length 为 0 且 location == len(正文)）
+    - n_rows：当前候选条数
+    - pick：当前高亮下标，None 表示还没进历史
+
+    已进历史：下键下一条、最后一条停住不环绕；上键上一条，
+    在第 0 条按上键退出历史回到输入框。
+    未进历史：下键只有光标在末尾且有候选才进入，否则交给正文；
+    上键始终交给正文。
+    """
+    if delta > 0:
+        if pick is not None:
+            return NAV_NEXT if pick < n_rows - 1 else NAV_STAY
+        if at_end and n_rows > 0:
+            return NAV_ENTER
+        return NAV_PASS
+    if pick is None:
+        return NAV_PASS
+    if pick <= 0:
+        return NAV_EXIT
+    return NAV_PREV
+
+
 # 与 Quartz kCGEventFlagMask* 位一致（NSEvent 设备无关修饰位同源）
 MOD_FLAGS = {"cmd": FLAG_CMD, "ctrl": FLAG_CTRL, "alt": FLAG_ALT, "shift": FLAG_SHIFT}
 

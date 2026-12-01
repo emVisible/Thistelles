@@ -44,6 +44,12 @@ from .keymap import (
     FLAG_CMD,
     FLAG_CTRL,
     FLAG_SHIFT,
+    NAV_ENTER,
+    NAV_EXIT,
+    NAV_NEXT,
+    NAV_PASS,
+    NAV_PREV,
+    NAV_STAY,
     RETURN_ARM,
     RETURN_IGNORE,
     RETURN_IME,
@@ -51,6 +57,7 @@ from .keymap import (
     RETURN_PICK,
     RETURN_SEND,
     edit_action,
+    nav_key_action,
     return_key_action,
 )
 
@@ -397,11 +404,34 @@ class Palette(NSObject):
             self.close()
             return True
         if code in (_DOWN, _UP):
+            delta = 1 if code == _DOWN else -1
             plain = self._plain()
-            recall = "\n" not in plain and len(plain.strip()) <= 40
-            if recall or cmd:
-                self._move_pick(1 if code == _DOWN else -1)
+            span = self.slip.selectedRange() if self.slip is not None else None
+            at_end = (
+                span is not None
+                and int(span.length) == 0
+                and int(span.location) == len(plain)
+            )
+            action = nav_key_action(delta, at_end, len(self._rows), self._pick)
+            if action == NAV_ENTER:
+                self._pick = 0
+                self._refresh_rows()
                 return True
+            if action == NAV_NEXT:
+                self._pick += 1
+                self._refresh_rows()
+                return True
+            if action == NAV_PREV:
+                self._pick -= 1
+                self._refresh_rows()
+                return True
+            if action == NAV_EXIT:
+                self._pick = None
+                self._refresh_rows()
+                return True
+            if action == NAV_STAY:
+                return True
+            # NAV_PASS：光标不在末尾或还没有候选，交给 NSTextView 自己移动。
             return False
         # ⌥⌫ / ⌥⌦：按「词或字」删一段（tok.delete_span）。
         # 放在 Tab 之前，因为这两个键与补全无关，先处理能少一次判断。
@@ -850,16 +880,6 @@ class Palette(NSObject):
         if int(span.length) != 0 or int(span.location) != len(plain):
             return ""
         return pipe.complete(plain)
-
-    def _move_pick(self, delta: int):
-        n = len(self._rows)
-        if n == 0:
-            return
-        if self._pick is None:
-            self._pick = 0 if delta > 0 else n - 1
-        else:
-            self._pick = (self._pick + delta) % n
-        self._refresh_rows()
 
     def _take_pick(self):
         if self._pick is None or not (0 <= self._pick < len(self._rows)):

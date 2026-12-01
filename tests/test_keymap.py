@@ -128,6 +128,52 @@ class ReturnKeyActionTest(unittest.TestCase):
             self.assertNotEqual(self.act(**kw), "send", kw)
 
 
+class NavKeyActionTest(unittest.TestCase):
+    """上下键在历史里的走向：不再看 40 字，只看光标是否在末尾和是否已进历史。"""
+
+    def act(self, delta, at_end, n_rows, pick):
+        return km.nav_key_action(delta, at_end, n_rows, pick)
+
+    def test_down_at_end_with_rows_enters(self):
+        # 光标在末尾、有候选：下键进入历史并选中第 0 条
+        self.assertEqual(self.act(+1, True, 3, None), km.NAV_ENTER)
+
+    def test_down_at_end_without_rows_passes(self):
+        # 光标在末尾但没有候选：这一下仍交给正文
+        self.assertEqual(self.act(+1, True, 0, None), km.NAV_PASS)
+
+    def test_down_not_at_end_passes(self):
+        # 光标不在末尾：下键交给 NSTextView 在正文里下移，有候选也一样
+        self.assertEqual(self.act(+1, False, 3, None), km.NAV_PASS)
+        self.assertEqual(self.act(+1, False, 0, None), km.NAV_PASS)
+
+    def test_down_in_history_moves_next(self):
+        self.assertEqual(self.act(+1, True, 3, 0), km.NAV_NEXT)
+        self.assertEqual(self.act(+1, True, 3, 1), km.NAV_NEXT)
+
+    def test_down_in_history_stops_at_last(self):
+        # 最后一条再按下键停住，不环绕回第一条
+        self.assertEqual(self.act(+1, True, 3, 2), km.NAV_STAY)
+
+    def test_up_before_history_passes(self):
+        # 还没进历史时上键交给正文，即使光标在末尾
+        self.assertEqual(self.act(-1, True, 3, None), km.NAV_PASS)
+        self.assertEqual(self.act(-1, False, 3, None), km.NAV_PASS)
+
+    def test_up_on_first_row_exits(self):
+        # 历史第 0 条按上键退出历史回到输入框，不跳到最后一条
+        self.assertEqual(self.act(-1, True, 3, 0), km.NAV_EXIT)
+
+    def test_up_below_first_moves_prev(self):
+        self.assertEqual(self.act(-1, True, 3, 1), km.NAV_PREV)
+        self.assertEqual(self.act(-1, True, 3, 2), km.NAV_PREV)
+
+    def test_single_row(self):
+        # 只有一条：进去后下键停住，上键退出
+        self.assertEqual(self.act(+1, True, 1, 0), km.NAV_STAY)
+        self.assertEqual(self.act(-1, True, 1, 0), km.NAV_EXIT)
+
+
 class EditActionTest(unittest.TestCase):
     def test_cmd_letters(self):
         self.assertEqual(km.edit_action(km.vk_for_char("a")), "selectAll")
