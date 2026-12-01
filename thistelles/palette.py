@@ -37,8 +37,8 @@ from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
 
 from Quartz import CGColorCreateGenericRGB
 
-from . import pipe, waveform
-from .keymap import FLAG_CMD, FLAG_SHIFT
+from . import pipe, tok, waveform
+from .keymap import FLAG_ALT, FLAG_CMD, FLAG_SHIFT
 
 try:
     from AppKit import NSApplicationActivateIgnoringOtherApps
@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 WIN_W, WIN_H = 760, 600
 _PAD = 16
 _RETURN = (36, 76)
+_DELETE = (51, 117)  # Backspace / Forward Delete
 _ESCAPE = 53
 _TAB = 48
 _DOWN = 125
@@ -334,6 +335,7 @@ class Palette(NSObject):
         code = int(event.keyCode())
         cmd = bool(flags & FLAG_CMD)
         shift = bool(flags & FLAG_SHIFT)
+        alt = bool(flags & FLAG_ALT)
         if code == _ESCAPE:
             self.close()
             return True
@@ -344,14 +346,39 @@ class Palette(NSObject):
                 self._move_pick(1 if code == _DOWN else -1)
                 return True
             return False
-        if code == _TAB and not cmd and not shift:
+        # ⌥⌫ / ⌥⌦：按「词或字」删一段（tok.delete_span）。
+        # 放在 Tab 之前，因为这两个键与补全无关，先处理能少一次判断。
+        if code in _DELETE and not cmd:
+            plain = self._plain()
+            if alt:
+                span = tok.delete_span(plain)
+                if span:
+                    self._set_text(plain[: len(plain) - span])
+                    return True
+                return False
+            return False  # 普通退格交给 NSTextView 自己删一个字
+
+        # Tab 分两种粒度：
+        #   Tab        —— 接一个词/字（tok.next_unit），连按逐个接，像逐字敲出来
+        #   Shift+Tab  —— 一次接完剩下的（原来的行为）
+        # 候选列表（_pick）优先于补全，两个粒度都先接受选中的那一行。
+        if code == _TAB and not cmd:
             if self._pick is not None:
                 self._take_pick()
                 return True
-            if self._suffix:
+            if not self._suffix:
+                return False
+            if shift:
                 self._set_text(self._plain() + self._suffix)
                 return True
-            return False
+            plain = self._plain()
+            full_text = plain + self._suffix
+            cut = tok.next_unit(full_text, len(plain))
+            if cut <= len(plain):
+                self._set_text(full_text)
+            else:
+                self._set_text(full_text[:cut])
+            return True
         if code in _RETURN:
             if shift and not cmd:
                 return False
