@@ -168,6 +168,15 @@ def deliver(text: str, mode: str, delay_ms: int, pid: int = 0) -> tuple[bool, st
         return False, "clipboard"
 
     time.sleep(delay_ms / 1000.0)
+
+    # 等待期间用户或别的程序换了剪贴板：此刻 Cmd+V 贴进去的是那份新内容，
+    # 而账本会误以为贴的是 text。读到的东西不是我们放上去的，就立刻收手——
+    # 不粘贴、不写回，原样留下现在的剪贴板，如实回报 superseded。
+    # 读到 None（pbpaste 读失败）不算被换掉，仍按原样去粘贴。
+    current = get_clipboard()
+    if current is not None and current != text:
+        return False, "superseded"
+
     pasted = paste_at_cursor(pid)
 
     if mode == "both":

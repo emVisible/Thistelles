@@ -925,8 +925,10 @@ class VoiceInputApp(rumps.App):
             # 只有真送到了（reverted 之外）才记一笔，重投也不会重复记。
             if ins.landed(eff):
                 pipe.record(text, origin, app_id, app_name)
-            if eff == "reverted":
-                # 粘贴没发出去，剪贴板也写回了：这句话哪儿都不在。
+            if eff in ("reverted", "superseded"):
+                # reverted：粘贴没发出去、剪贴板也写回了。
+                # superseded：等待期间剪贴板被换掉，我们收手没粘。
+                # 两种都是这句话没到光标处，通知与账本一律按没插上说。
                 self._queue.put(("notify_insert_failed", None))
             elif eff == "paste" and pasted:
                 self._queue.put(("notify_pasted", text))
@@ -1030,7 +1032,7 @@ class VoiceInputApp(rumps.App):
                 logger.exception("reinsert failed")
                 self._queue.put(("notify_insert_failed", None))
                 return
-            if eff == "reverted":
+            if eff in ("reverted", "superseded"):
                 self._queue.put(("notify_insert_failed", None))
             elif eff == "paste" and pasted:
                 self._queue.put(("notify_pasted", text))

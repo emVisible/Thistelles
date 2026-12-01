@@ -415,6 +415,13 @@ class DeliverLedgerGate(unittest.TestCase):
         self.assertEqual(self.recorded, [], "reverted 不该记账")
         self.assertEqual(self.loop, ["notify_insert_failed"])
 
+    def test_superseded_records_nothing(self):
+        # 等待期间剪贴板被换掉、收手没粘：和 reverted 一样没插上，
+        # 不记账，通知说「没能插入到光标处」。若改回「照样 record」这里会红。
+        self._run_output_text((False, "superseded"), mode="paste")
+        self.assertEqual(self.recorded, [], "superseded 不该记账")
+        self.assertEqual(self.loop, ["notify_insert_failed"])
+
     def test_reverted_still_keeps_history_and_last_text(self):
         # 历史与「再次插入」仍要留：用户还得能重投这句话。
         self._run_output_text((False, "reverted"))

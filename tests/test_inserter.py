@@ -136,6 +136,49 @@ class InserterTest(unittest.TestCase):
         self.assertEqual((pasted, eff), (False, "both"))
         self.assertEqual(self.clipboard["v"], "hello")
 
+    def _clipboard_changes_after_first_read(self, value):
+        # 第一次读（deliver 开头取 prev）：返回当时的内容；
+        # 第二次读（sleep 之后）：剪贴板已被别人换成 value。
+        state = {"n": 0}
+
+        def read():
+            state["n"] += 1
+            if state["n"] >= 2:
+                self.clipboard["v"] = value
+            return self.clipboard.get("v")
+
+        return mock.patch.object(ins, "get_clipboard", side_effect=read)
+
+    def test_paste_superseded_when_clipboard_changed_during_wait(self):
+        # 等待期间剪贴板被换掉：此刻 Cmd+V 贴的是那份新内容，
+        # 收手不粘、不写回，留下别人放上的字符串，如实回报 superseded。
+        self.clipboard["v"] = "previous"
+        with self._clipboard_changes_after_first_read("somebody else"):
+            pasted, eff = self._run("paste")
+        self.assertEqual((pasted, eff), (False, "superseded"))
+        self.assertEqual(self.paste_calls, [], "被换掉就不能粘贴")
+        self.assertEqual(self.clipboard["v"], "somebody else", "不能写回 prev")
+
+    def test_both_superseded_does_not_paste_or_touch_clipboard(self):
+        self.clipboard["v"] = "previous"
+        with self._clipboard_changes_after_first_read("somebody else"):
+            pasted, eff = self._run("both")
+        self.assertEqual((pasted, eff), (False, "superseded"))
+        self.assertEqual(self.paste_calls, [], "被换掉就不能粘贴")
+        self.assertEqual(self.clipboard["v"], "somebody else", "不能写回 prev")
+
+    def test_none_clipboard_read_is_not_superseded(self):
+        # pbpaste 读失败（None）不是「被换掉」：照旧去粘贴。
+        old_delay = ins._RESTORE_DELAY_S
+        ins._RESTORE_DELAY_S = 0.05
+        try:
+            with mock.patch.object(ins, "get_clipboard", return_value=None):
+                pasted, eff = self._run("paste")
+        finally:
+            ins._RESTORE_DELAY_S = old_delay
+        self.assertEqual((pasted, eff), (True, "paste"))
+        self.assertEqual(len(self.paste_calls), 1)
+
 
 class PasteTargetTest(unittest.TestCase):
     """按键要发给记下的那个 pid，而不是「谁在前台谁收到」。
@@ -243,6 +286,10 @@ class LandedTest(unittest.TestCase):
     def test_reverted_is_not_landed(self):
         # 粘贴没发出去、剪贴板也写回了：这句话哪儿都不在。
         self.assertFalse(ins.landed("reverted"))
+
+    def test_superseded_is_not_landed(self):
+        # 等待期间剪贴板被换掉、我们收手没粘：这句话没到光标处。
+        self.assertFalse(ins.landed("superseded"))
 
     def test_unknown_mode_is_not_landed(self):
         # 保守：认不出的结果不能当作已送达去记账。
