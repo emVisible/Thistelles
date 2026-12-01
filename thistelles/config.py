@@ -6,6 +6,7 @@ CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 
 DEFAULTS = {
     "hotkey": "cmd+shift+'",
+    "palette_hotkey": "cmd+shift+;",
     "language": "zh-CN",
     "ui_language": "zh-CN",
     "history_limit": 100,

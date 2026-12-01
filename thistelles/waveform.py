@@ -25,6 +25,8 @@ class _ThornView(NSView):
             self.amplitudes = [0.0] * THORN_COUNT
             self._smoothed = 0.0
             self.elapsed_text = ""
+            # 浮层要清成透明；嵌在输入面板里时不能清，否则会把卡片挖空。
+            self.clears = True
         return self
 
     def _thorn_path_at(self, cx, baseline, half_w, height, lean):
@@ -50,8 +52,9 @@ class _ThornView(NSView):
         return path
 
     def drawRect_(self, rect):
-        NSColor.clearColor().set()
-        NSRectFill(self.bounds())
+        if self.clears:
+            NSColor.clearColor().set()
+            NSRectFill(self.bounds())
 
         w = self.bounds().size.width
         h = self.bounds().size.height
@@ -87,14 +90,16 @@ class _ThornView(NSView):
                 (cx + seg * 0.25, baseline + self.amplitudes[i] * h * 0.04),
             )
         vine.lineToPoint_((w, baseline))
+        quiet = max(self.amplitudes) < 0.04
         vine.setLineWidth_(1.2)
-        NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.25).set()
+        NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.12 if quiet else 0.25).set()
         vine.stroke()
 
-        vine_glow = vine.copy()
-        vine_glow.setLineWidth_(4)
-        NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.05).set()
-        vine_glow.stroke()
+        if not quiet:
+            vine_glow = vine.copy()
+            vine_glow.setLineWidth_(4)
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.05).set()
+            vine_glow.stroke()
 
         if self.elapsed_text:
             attrs = {
@@ -106,6 +111,16 @@ class _ThornView(NSView):
             )
             size = text.size()
             text.drawAtPoint_((w - size.width - 10, baseline + 4))
+
+
+def drive(view, amplitude: float, elapsed_text: str = ""):
+    """把振幅推进一根荆棘藤。桌面浮层和输入面板共用。"""
+    if view is None:
+        return
+    view._smoothed = view._smoothed * 0.6 + min(float(amplitude), 1.0) * 0.4
+    view.amplitudes = view.amplitudes[1:] + [view._smoothed]
+    view.elapsed_text = elapsed_text
+    view.setNeedsDisplay_(True)
 
 
 class WaveformOverlay:
@@ -173,15 +188,16 @@ class WaveformOverlay:
         return None
 
     def update(self, amplitude: float, elapsed_text: str = ""):
-        if self._view:
-            self._view._smoothed = (
-                self._view._smoothed * 0.6 + min(amplitude, 1.0) * 0.4
-            )
-            self._view.amplitudes = self._view.amplitudes[1:] + [
-                self._view._smoothed
-            ]
-            self._view.elapsed_text = elapsed_text
-            self._view.setNeedsDisplay_(True)
+        drive(self._view, amplitude, elapsed_text)
+
+    def dismiss(self):
+        """立刻收起，不做淡出。输入面板接管这根藤时用。"""
+        win = self._window
+        self._window = None
+        self._view = None
+        self._hiding = False
+        if win is not None:
+            win.orderOut_(None)
 
     def hide(self):
         if not self._window:

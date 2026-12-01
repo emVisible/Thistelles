@@ -1,0 +1,789 @@
+"""全机唤出的输入纸条。
+
+打字或听写都先落在这里，回车再走原来的 inserter.deliver。
+面板打开时，桌面上的那根荆棘藤改画在纸条里，不另起一条。
+"""
+
+import logging
+import os
+
+import objc
+from AppKit import (
+    NSApplication,
+    NSApplicationActivationPolicyAccessory,
+    NSApplicationActivationPolicyRegular,
+    NSBackingStoreBuffered,
+    NSButton,
+    NSColor,
+    NSFloatingWindowLevel,
+    NSFont,
+    NSLayoutManager,
+    NSImage,
+    NSMutableParagraphStyle,
+    NSMakeRect,
+    NSRunningApplication,
+    NSScreen,
+    NSScrollView,
+    NSTextAlignmentLeft,
+    NSTextAlignmentRight,
+    NSTextField,
+    NSTextView,
+    NSView,
+    NSWindow,
+    NSWorkspace,
+    NSApplicationDidBecomeActiveNotification,
+)
+from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
+
+from Quartz import CGColorCreateGenericRGB
+
+from . import pipe, waveform
+from .keymap import FLAG_CMD, FLAG_SHIFT
+
+try:
+    from AppKit import NSApplicationActivateIgnoringOtherApps
+except ImportError:
+    NSApplicationActivateIgnoringOtherApps = 1 << 1
+
+try:
+    from AppKit import NSScrollerKnobStyleLight
+except ImportError:
+    NSScrollerKnobStyleLight = 2
+
+logger = logging.getLogger(__name__)
+
+WIN_W, WIN_H = 760, 600
+_PAD = 16
+_RETURN = (36, 76)
+_ESCAPE = 53
+_TAB = 48
+_DOWN = 125
+_UP = 126
+_ROW_H = 34
+_LIST_CAP = 4
+
+
+def front_app() -> tuple[str, str]:
+    try:
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is None:
+            return "", ""
+        return str(app.bundleIdentifier() or ""), str(app.localizedName() or "")
+    except Exception:
+        return "", ""
+
+
+def _own_bundle() -> str:
+    try:
+        return str(NSRunningApplication.currentApplication().bundleIdentifier() or "")
+    except Exception:
+        return ""
+
+
+def _rgba(r, g, b, a=1.0):
+    return NSColor.colorWithCalibratedRed_green_blue_alpha_(r / 255.0, g / 255.0, b / 255.0, a)
+
+
+def _cg(r, g, b, a=1.0):
+    # NSColor.CGColor() 在 PyObjC 里是无类型指针，图层可能拿到已释放的颜色。
+    return CGColorCreateGenericRGB(r / 255.0, g / 255.0, b / 255.0, a)
+
+
+def _row_title(row: dict, ink, dim, accent, width):
+    count = f"×{int(row.get('count') or 0)}  "
+    mark = "刺 " if row.get("kind") == "thorn" else ""
+    app = row.get("app_name") or ""
+    app = f"{app}  " if app else ""
+    body = (row.get("text") or "").replace("\n", " ")
+    room = max(18, int((width - 36) / 13))
+    prefix = len(mark) + len(count) + len(app)
+    if len(body) > max(8, room - prefix):
+        body = body[: max(8, room - prefix)] + "…"
+    full = mark + count + app + body
+    text = NSMutableAttributedString.alloc().initWithString_(full)
+    tone = ink if row.get("kind") == "thorn" else dim
+    text.setAttributes_range_(
+        {"NSFont": NSFont.systemFontOfSize_(13), "NSColor": tone},
+        (0, len(full)),
+    )
+    text.setAttributes_range_(
+        {
+            "NSFont": NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5),
+            "NSColor": accent,
+        },
+        (0, len(mark) + len(count)),
+    )
+    return text
+
+
+class KeyPanel(NSWindow):
+    def canBecomeKeyWindow(self):
+        return True
+
+    def canBecomeMainWindow(self):
+        return True
+
+    # 无边框窗口默认不能成为 key，签名不对时 PyObjC 会丢掉这个返回值。
+    canBecomeKeyWindow = objc.selector(canBecomeKeyWindow, signature=b"B@:")
+    canBecomeMainWindow = objc.selector(canBecomeMainWindow, signature=b"B@:")
+
+
+class SlipText(NSTextView):
+    def initWithFrame_(self, frame):
+        self = objc.super(SlipText, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.palette = None
+        return self
+
+    def acceptsFirstMouse_(self, _event):
+        return True
+
+    def drawRect_(self, rect):
+        objc.super(SlipText, self).drawRect_(rect)
+        owner = self.palette
+        if owner is None:
+            return
+        text = str(self.string() or "")
+        if not text:
+            self._paint_text(getattr(owner, "_placeholder", ""), self._origin_point(), owner._dim)
+            return
+        suffix = getattr(owner, "_suffix", "") or ""
+        if not suffix:
+            return
+        span = self.selectedRange()
+        if int(span.length) != 0 or int(span.location) != len(text):
+            return
+        shown = suffix.replace("\n", " ↵ ")
+        if len(shown) > 48:
+            shown = shown[:48] + "…"
+        self._paint_text(shown, self._tail_point(), owner._dim)
+
+    def _paint_text(self, text, point, color):
+        if not text:
+            return
+        drawn = NSMutableAttributedString.alloc().initWithString_(text)
+        drawn.setAttributes_range_(
+            {"NSFont": self.font() or NSFont.systemFontOfSize_(16), "NSColor": color},
+            (0, len(text)),
+        )
+        drawn.drawAtPoint_(point)
+
+    def _origin_point(self):
+        origin = self.textContainerOrigin()
+        pad = 0.0
+        container = self.textContainer()
+        if container is not None:
+            pad = float(container.lineFragmentPadding())
+        return (origin.x + pad, origin.y)
+
+    def _tail_point(self):
+        layout = self.layoutManager()
+        container = self.textContainer()
+        origin = self.textContainerOrigin()
+        n = len(str(self.string() or ""))
+        if layout is None or container is None or n == 0:
+            return self._origin_point()
+        glyph = layout.glyphIndexForCharacterAtIndex_(n - 1)
+        rect = layout.boundingRectForGlyphRange_inTextContainer_((glyph, 1), container)
+        return (origin.x + rect.origin.x + rect.size.width, origin.y + rect.origin.y)
+
+    def keyDown_(self, event):
+        owner = self.palette
+        try:
+            if owner is not None and owner.handleKey_(event):
+                return
+        except Exception:
+            logger.exception("palette: key failed")
+            return
+        objc.super(SlipText, self).keyDown_(event)
+
+
+class Palette(NSObject):
+    def initWithApp_(self, app):
+        self = objc.super(Palette, self).init()
+        if self is None:
+            return None
+        self.app = app
+        self.window = None
+        self.slip = None
+        self.thorn = None
+        self.scroll = None
+        self.listView = None
+        self.modeLabel = None
+        self.hintLabel = None
+        self._open = False
+        self._watching = False
+        self._placeholder = ""
+        self._suffix = ""
+        self._promoted = False
+        self._mute = False
+        self._pick = None
+        self._rows = []
+        self._target = ("", "")
+        self._ink = _rgba(0xED, 0xED, 0xEF)
+        self._dim = _rgba(0x8A, 0x8F, 0x98)
+        self._accent = _rgba(0x9D, 0x8F, 0xF0)
+        self._locking = False
+        font = NSFont.systemFontOfSize_(16)
+        # 中文行盒高 16，英文 18。混着打的时候整行会跳一下。
+        style = NSMutableParagraphStyle.alloc().init()
+        style.setMinimumLineHeight_(NSLayoutManager.alloc().init().defaultLineHeightForFont_(font))
+        self._line_style = style
+        self._typing = {
+            "NSFont": font,
+            "NSColor": self._ink,
+            "NSParagraphStyle": style,
+        }
+        return self
+
+    def is_open(self):
+        return bool(self._open)
+
+    def toggle(self):
+        if self._open:
+            self.close()
+        else:
+            self.show()
+
+    def show(self):
+        self._capture_target()
+        self._promote()
+        self._activate_self()
+        if self.window is None:
+            self._build()
+        else:
+            self.window.setFrameOrigin_(self._origin())
+        self._refresh_header()
+        self._refresh_rows()
+        self._open = True
+        self.app._slip_open = True
+        # 全局热键唤出时，这一拍应用往往还没激活，makeKey 会被丢掉。
+        # 当时抢一次，激活落定后再抢一次。
+        self._watch_active()
+        self.focusSlip()
+        self.performSelector_withObject_afterDelay_("focusSlip", None, 0.15)
+        logger.info("palette: open -> %s", self._target[1] or "?")
+
+    def close(self):
+        self._shut_down(True)
+
+    def _shut_down(self, restore):
+        was = self._open
+        self._open = False
+        self.app._slip_open = False
+        if self.window is not None:
+            self.window.orderOut_(None)
+        if restore and was:
+            self._activate_target()
+        self._demote()
+
+    def send(self):
+        text = self._plain().strip()
+        if not text:
+            return
+        target = self._target
+        self._pick = None
+        self._shut_down(True)
+        self._set_text("")
+        try:
+            self.app.commit_palette(text, target)
+        except Exception:
+            logger.exception("palette: commit failed")
+
+    def _insert_text(self, text):
+        text = (text or "").strip()
+        if not text or not self._open or self.slip is None:
+            return
+        cur = self._plain()
+        if cur and not cur[-1].isspace():
+            text = " " + text
+        self._set_text(cur + text)
+
+    def _pulse_amp(self, amplitude, elapsed):
+        waveform.drive(self.thorn, amplitude, elapsed or "")
+
+    def rest(self):
+        view = self.thorn
+        if view is None:
+            return
+        view.amplitudes = [0.0] * waveform.THORN_COUNT
+        view._smoothed = 0.0
+        view.elapsed_text = ""
+        view.setNeedsDisplay_(True)
+
+    def handleKey_(self, event):
+        flags = int(event.modifierFlags())
+        code = int(event.keyCode())
+        cmd = bool(flags & FLAG_CMD)
+        shift = bool(flags & FLAG_SHIFT)
+        if code == _ESCAPE:
+            self.close()
+            return True
+        if code in (_DOWN, _UP):
+            plain = self._plain()
+            recall = "\n" not in plain and len(plain.strip()) <= 40
+            if recall or cmd:
+                self._move_pick(1 if code == _DOWN else -1)
+                return True
+            return False
+        if code == _TAB and not cmd and not shift:
+            if self._pick is not None:
+                self._take_pick()
+                return True
+            if self._suffix:
+                self._set_text(self._plain() + self._suffix)
+                return True
+            return False
+        if code in _RETURN:
+            if shift and not cmd:
+                return False
+            if self._pick is not None and not cmd:
+                self._take_pick()
+                return True
+            self.send()
+            return True
+        return False
+
+    def textDidChange_(self, _notification):
+        if self._mute or self._locking:
+            return
+        self._keep_line_height()
+        # 拼音上屏前先别刷新。中途改列表会让正文跟着跳。
+        if self.slip is not None and self.slip.hasMarkedText():
+            return
+        self._pick = None
+        self._refresh_rows()
+
+    def _keep_line_height(self):
+        slip = self.slip
+        if slip is None:
+            return
+        storage = slip.textStorage()
+        n = int(storage.length()) if storage is not None else 0
+        if n == 0:
+            return
+        want = float(self._line_style.minimumLineHeight())
+        attrs, _ = storage.attributesAtIndex_effectiveRange_(n - 1, None)
+        current = attrs.get("NSParagraphStyle") if attrs else None
+        if current is not None and float(current.minimumLineHeight()) >= want - 0.1:
+            return
+        self._locking = True
+        try:
+            storage.beginEditing()
+            storage.addAttribute_value_range_("NSParagraphStyle", self._line_style, (0, n))
+            storage.endEditing()
+        finally:
+            self._locking = False
+
+    def rowPressed_(self, sender):
+        idx = int(sender.tag())
+        if not (0 <= idx < len(self._rows)):
+            return
+        self._pick = None
+        self._set_text(self._rows[idx]["text"])
+        self._focus_slip()
+
+    def ripenPressed_(self, sender):
+        idx = int(sender.tag())
+        if not (0 <= idx < len(self._rows)):
+            return
+        text = self._rows[idx]["text"]
+        name = self._target[1] if self._target else ""
+        if pipe.ripen(text, name):
+            try:
+                self.app.note_ripened(text)
+            except Exception:
+                logger.exception("palette: ripen notify failed")
+        self._refresh_rows()
+        self._focus_slip()
+
+    def focusSlip(self):
+        if not self._open or self.window is None or self.slip is None:
+            return
+        try:
+            if self.window.isKeyWindow() and self.window.firstResponder() == self.slip:
+                return
+        except Exception:
+            pass
+        self._activate_self()
+        self.window.makeKeyAndOrderFront_(None)
+        self.window.makeFirstResponder_(self.slip)
+
+    focusSlip = objc.selector(focusSlip, signature=b"v@:")
+
+    def appDidActive_(self, _notification):
+        self.focusSlip()
+
+    def _watch_active(self):
+        if self._watching:
+            return
+        self._watching = True
+        NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self,
+            "appDidActive:",
+            NSApplicationDidBecomeActiveNotification,
+            None,
+        )
+
+    def windowDidBecomeKey_(self, _notification):
+        self._focus_slip()
+
+    def _focus_slip(self):
+        if self._open and self.window is not None and self.slip is not None:
+            self.window.makeFirstResponder_(self.slip)
+
+    def _build(self):
+        w, h = WIN_W, WIN_H
+        pad = _PAD
+        origin = self._origin()
+
+        win = KeyPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((origin[0], origin[1]), (w, h)),
+            0,
+            NSBackingStoreBuffered,
+            False,
+        )
+        win.setOpaque_(False)
+        win.setHasShadow_(True)
+        win.setMovableByWindowBackground_(True)
+        win.setReleasedWhenClosed_(False)
+        win.setLevel_(NSFloatingWindowLevel)
+        win.setHidesOnDeactivate_(False)
+        win.setTitle_("Thistelles")
+        win.setDelegate_(self)
+        try:
+            from AppKit import (
+                NSWindowCollectionBehaviorFullScreenAuxiliary,
+                NSWindowCollectionBehaviorMoveToActiveSpace,
+            )
+
+            win.setCollectionBehavior_(
+                NSWindowCollectionBehaviorFullScreenAuxiliary
+                | NSWindowCollectionBehaviorMoveToActiveSpace
+            )
+        except Exception:
+            logger.debug("palette: collection behavior unavailable", exc_info=True)
+
+        content = NSView.alloc().initWithFrame_(((0, 0), (w, h)))
+        win.setContentView_(content)
+        content.setWantsLayer_(True)
+        layer = content.layer()
+        bg = _rgba(0x08, 0x09, 0x0A, 0.96)
+        if layer is not None:
+            layer.setCornerRadius_(14)
+            layer.setMasksToBounds_(True)
+            layer.setBackgroundColor_(_cg(0x08, 0x09, 0x0A, 0.96))
+            layer.setBorderWidth_(1)
+            layer.setBorderColor_(_cg(237, 237, 239, 0.08))
+            win.setBackgroundColor_(NSColor.clearColor())
+        else:
+            win.setBackgroundColor_(bg)
+
+        self.modeLabel = _label("", pad, h - 40, w / 2 - pad, self._dim, 12, NSTextAlignmentLeft)
+        self.hintLabel = _label("", w / 2, h - 40, w / 2 - pad, self._dim, 12, NSTextAlignmentRight)
+        content.addSubview_(self.modeLabel)
+        content.addSubview_(self.hintLabel)
+
+        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(pad, 80, w - pad * 2, 200))
+        scroll.setBorderType_(0)
+        scroll.setDrawsBackground_(False)
+        scroll.setHasVerticalScroller_(True)
+        scroll.setAutohidesScrollers_(True)
+        try:
+            scroll.setAutomaticallyAdjustsContentInsets_(False)
+            scroll.contentView().setAutomaticallyAdjustsContentInsets_(False)
+        except Exception:
+            pass
+        try:
+            scroll.setScrollerKnobStyle_(NSScrollerKnobStyleLight)
+        except Exception:
+            pass
+        slip = SlipText.alloc().initWithFrame_(((0, 0), (w - pad * 2, 200)))
+        slip.palette = self
+        slip.setRichText_(False)
+        slip.setImportsGraphics_(False)
+        slip.setUsesFontPanel_(False)
+        slip.setAllowsUndo_(True)
+        slip.setDrawsBackground_(False)
+        slip.setBackgroundColor_(NSColor.clearColor())
+        slip.setTextColor_(self._ink)
+        slip.setInsertionPointColor_(self._accent)
+        slip.setTypingAttributes_(self._typing)
+        slip.setDefaultParagraphStyle_(self._line_style)
+        slip.setFont_(self._typing["NSFont"])
+        slip.setAutomaticQuoteSubstitutionEnabled_(False)
+        slip.setAutomaticDashSubstitutionEnabled_(False)
+        slip.setAutomaticTextReplacementEnabled_(False)
+        slip.setAutomaticSpellingCorrectionEnabled_(False)
+        slip.setContinuousSpellCheckingEnabled_(False)
+        slip.setGrammarCheckingEnabled_(False)
+        slip.setVerticallyResizable_(True)
+        slip.setHorizontallyResizable_(False)
+        slip.setAutoresizingMask_(2)
+        slip.setMinSize_((0, 200))
+        slip.setMaxSize_((1.0e7, 1.0e7))
+        slip.setTextContainerInset_((6, 8))
+        container = slip.textContainer()
+        container.setWidthTracksTextView_(True)
+        container.setContainerSize_((w - pad * 2, 1.0e7))
+        slip.setDelegate_(self)
+        scroll.setDocumentView_(slip)
+        content.addSubview_(scroll)
+        self.scroll = scroll
+        self.slip = slip
+        win.setInitialFirstResponder_(slip)
+
+        self.thorn = waveform._ThornView.alloc().initWithFrame_(((pad, 40), (w - pad * 2, 28)))
+        self.thorn.clears = False
+        content.addSubview_(self.thorn)
+
+        self.listView = NSView.alloc().initWithFrame_(((pad, pad), (w - pad * 2, 1)))
+        content.addSubview_(self.listView)
+        self.window = win
+        self._place()
+
+    def _place(self):
+        """列表永远留出四行。行数一变就去改正文高度的话，光标会跳。"""
+        if self.window is None or self.scroll is None or self.listView is None:
+            return
+        w, h = WIN_W, WIN_H
+        pad = _PAD
+        header_h, thorn_h = 22, 28
+        list_h = _LIST_CAP * _ROW_H
+        gap = 8
+        header_y = h - pad - header_h
+        thorn_y = pad + list_h + gap
+        text_y = thorn_y + thorn_h
+        text_h = header_y - 8 - text_y
+        width = w - pad * 2
+        self.modeLabel.setFrame_(NSMakeRect(pad, header_y, w / 2 - pad, 20))
+        self.hintLabel.setFrame_(NSMakeRect(w / 2, header_y, w / 2 - pad, 20))
+        self.scroll.setFrame_(NSMakeRect(pad, text_y, width, text_h))
+        self.slip.setMinSize_((0, text_h))
+        container = self.slip.textContainer()
+        if container is not None:
+            container.setContainerSize_((width, 1.0e7))
+        self.thorn.setFrame_(NSMakeRect(pad, thorn_y, width, thorn_h))
+        self.listView.setFrame_(NSMakeRect(pad, pad, width, list_h))
+
+    def _origin(self):
+        frame = waveform.WaveformOverlay._screen_under_mouse()
+        if frame is None:
+            screen = NSScreen.mainScreen()
+            frame = None if screen is None else screen.frame()
+        if frame is None:
+            return (200, 200)
+        x = frame.origin.x + (frame.size.width - WIN_W) / 2
+        y = frame.origin.y + frame.size.height * 0.38
+        return (x, y)
+
+    def _plain(self) -> str:
+        if self.slip is None:
+            return ""
+        return str(self.slip.string() or "")
+
+    def _set_text(self, text):
+        if self.slip is None:
+            return
+        self._mute = True
+        try:
+            self.slip.setString_(text or "")
+            storage = self.slip.textStorage()
+            if storage is not None and int(storage.length()) > 0:
+                storage.setAttributes_range_(self._typing, (0, int(storage.length())))
+            self.slip.setTypingAttributes_(self._typing)
+            n = int(storage.length()) if storage is not None else 0
+            self.slip.setSelectedRange_((n, 0))
+            self.slip.scrollRangeToVisible_((n, 0))
+        finally:
+            self._mute = False
+        self._refresh_rows()
+
+    def _refresh_header(self):
+        if self.modeLabel is None:
+            return
+        left = self._mode_text()
+        name = self._target[1] if self._target else ""
+        if name:
+            left = f"{left} · {name}"
+        self.modeLabel.setStringValue_(left)
+        if self._pick is not None:
+            key = "palette_fill"
+        elif self._suffix:
+            key = "palette_tab"
+        else:
+            key = "palette_send"
+        self.hintLabel.setStringValue_(self.app._tr(key))
+        self._placeholder = self.app._tr("palette_empty")
+
+    def _mode_text(self) -> str:
+        mode = self.app.config_get("output_mode", "paste")
+        key = {
+            "paste": "palette_paste",
+            "both": "palette_both",
+            "clipboard": "palette_clipboard",
+        }.get(mode, "palette_paste")
+        return self.app._tr(key)
+
+    def _refresh_rows(self):
+        if self.listView is None:
+            return
+        plain = self._plain()
+        self._rows = pipe.suggest(plain, self._target[1] if self._target else "")
+        self._suffix = self._completion_suffix(plain)
+        if self._pick is not None and not (0 <= self._pick < len(self._rows)):
+            self._pick = None
+        for view in list(self.listView.subviews()):
+            view.removeFromSuperview()
+        width = float(self.listView.frame().size.width)
+        row_h = _ROW_H
+        y = float(self.listView.frame().size.height) - row_h
+        for i, row in enumerate(self._rows):
+            if y < 0:
+                break
+            ripe = bool(row.get("ripe")) and row.get("kind") != "thorn"
+            btn_w = width - (88 if ripe else 0)
+            btn = NSButton.alloc().initWithFrame_(NSMakeRect(0, y, btn_w, row_h - 2))
+            btn.setBordered_(False)
+            btn.setAlignment_(NSTextAlignmentLeft)
+            btn.setAttributedTitle_(_row_title(row, self._ink, self._dim, self._accent, btn_w))
+            btn.setTarget_(self)
+            btn.setAction_("rowPressed:")
+            btn.setTag_(i)
+            btn.setToolTip_(row.get("text") or "")
+            btn.setRefusesFirstResponder_(True)
+            if i == self._pick:
+                btn.setWantsLayer_(True)
+                layer = btn.layer()
+                if layer is not None:
+                    layer.setCornerRadius_(8)
+                    layer.setBackgroundColor_(_cg(157, 143, 240, 0.18))
+            try:
+                btn.cell().setLineBreakMode_(4)
+            except Exception:
+                pass
+            self.listView.addSubview_(btn)
+            if ripe:
+                thorn = NSButton.alloc().initWithFrame_(NSMakeRect(width - 84, y + 4, 80, 24))
+                thorn.setBordered_(False)
+                thorn.setAlignment_(NSTextAlignmentRight)
+                title = NSMutableAttributedString.alloc().initWithString_(
+                    self.app._tr("palette_ripen")
+                )
+                title.setAttributes_range_(
+                    {"NSFont": NSFont.systemFontOfSize_(12), "NSColor": self._accent},
+                    (0, len(self.app._tr("palette_ripen"))),
+                )
+                thorn.setAttributedTitle_(title)
+                thorn.setTarget_(self)
+                thorn.setAction_("ripenPressed:")
+                thorn.setTag_(i)
+                thorn.setRefusesFirstResponder_(True)
+                self.listView.addSubview_(thorn)
+            y -= row_h
+        self._refresh_header()
+        if self.slip is not None:
+            self.slip.setNeedsDisplay_(True)
+
+    def _completion_suffix(self, plain: str) -> str:
+        if not plain or self.slip is None:
+            return ""
+        span = self.slip.selectedRange()
+        if int(span.length) != 0 or int(span.location) != len(plain):
+            return ""
+        return pipe.complete(plain)
+
+    def _move_pick(self, delta: int):
+        n = len(self._rows)
+        if n == 0:
+            return
+        if self._pick is None:
+            self._pick = 0 if delta > 0 else n - 1
+        else:
+            self._pick = (self._pick + delta) % n
+        self._refresh_rows()
+
+    def _take_pick(self):
+        if self._pick is None or not (0 <= self._pick < len(self._rows)):
+            return
+        text = self._rows[self._pick]["text"]
+        self._pick = None
+        self._set_text(text)
+
+    def _capture_target(self):
+        bundle, name = front_app()
+        if bundle and bundle != _own_bundle():
+            self._target = (bundle, name)
+
+    def _promote(self):
+        self._promoted = False
+        try:
+            app = NSApplication.sharedApplication()
+            if int(app.activationPolicy()) != NSApplicationActivationPolicyRegular:
+                app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
+                self._promoted = True
+            if app.applicationIconImage() is None:
+                icon_path = os.path.join(os.path.dirname(__file__), "assets", "mic_idle.png")
+                img = NSImage.alloc().initWithContentsOfFile_(icon_path)
+                if img is not None:
+                    app.setApplicationIconImage_(img)
+        except Exception:
+            logger.debug("palette: promote failed", exc_info=True)
+
+    def _demote(self):
+        if not self._promoted:
+            return
+        if self._settings_visible():
+            panel = getattr(self.app, "_settings_panel", None)
+            if panel is not None:
+                panel._policy_promoted = True
+            self._promoted = False
+            return
+        self._promoted = False
+        try:
+            NSApplication.sharedApplication().setActivationPolicy_(
+                NSApplicationActivationPolicyAccessory
+            )
+        except Exception:
+            logger.debug("palette: demote failed", exc_info=True)
+
+    def _settings_visible(self) -> bool:
+        panel = getattr(self.app, "_settings_panel", None)
+        win = getattr(panel, "window", None) if panel else None
+        try:
+            return bool(win is not None and win.isVisible())
+        except Exception:
+            return False
+
+    def _activate_self(self):
+        try:
+            NSRunningApplication.currentApplication().activateWithOptions_(
+                NSApplicationActivateIgnoringOtherApps
+            )
+        except Exception:
+            try:
+                NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            except Exception:
+                logger.debug("palette: activate failed", exc_info=True)
+
+    def _activate_target(self):
+        bundle = self._target[0] if self._target else ""
+        if not bundle:
+            return
+        try:
+            for app in NSWorkspace.sharedWorkspace().runningApplications():
+                if str(app.bundleIdentifier() or "") == bundle:
+                    app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+                    return
+        except Exception:
+            logger.debug("palette: restore focus failed", exc_info=True)
+
+
+def _label(text, x, y, width, color, size, align):
+    label = NSTextField.labelWithString_(text)
+    label.setFrame_(NSMakeRect(x, y, width, 20))
+    label.setTextColor_(color)
+    label.setFont_(NSFont.systemFontOfSize_(size))
+    label.setAlignment_(align)
+    return label

@@ -12,6 +12,7 @@ from . import hotkeys
 from . import inserter as ins
 from . import log as log_mod
 from . import notifications as notif
+from . import pipe
 from . import recorder
 from . import transcriber
 from . import vocab
@@ -36,7 +37,7 @@ def _build_stamp() -> str:
 
         h = hashlib.sha1()
         base = os.path.dirname(__file__)
-        for name in ("main.py", "hotkeys.py", "settings_window.py", "vocab.py"):
+        for name in ("main.py", "hotkeys.py", "settings_window.py", "vocab.py", "palette.py", "pipe.py"):
             p = os.path.join(base, name)
             if os.path.exists(p):
                 h.update(name.encode())
@@ -131,6 +132,17 @@ UI_STRINGS = {
         "clear_history": "清空历史",
         "quit": "退出",
         "settings_open": "设置",
+        "palette": "输入",
+        "palette_empty": "先在这里说完。",
+        "palette_send": "↩ 送出 · ⇧↩ 换行",
+        "palette_tab": "⇥ 补全 · ↩ 送出",
+        "palette_fill": "↩ 填入",
+        "palette_ripen": "结成一刺",
+        "palette_paste": "插入光标",
+        "palette_both": "插入并保留",
+        "palette_clipboard": "仅复制",
+        "palette_export": "已结的刺",
+        "notify_ripened": "已结成一刺",
         "transcribing_cancel": "转写中… 点击取消",
         "notify_title": "语音输入",
         "notify_busy": "上一段还在转写中，请稍候",
@@ -179,6 +191,17 @@ UI_STRINGS = {
         "clear_history": "Clear History",
         "quit": "Quit",
         "settings_open": "Settings",
+        "palette": "Compose",
+        "palette_empty": "Say it here first.",
+        "palette_send": "↩ Send · ⇧↩ Line",
+        "palette_tab": "⇥ Complete · ↩ Send",
+        "palette_fill": "↩ Use",
+        "palette_ripen": "Thorn",
+        "palette_paste": "Insert",
+        "palette_both": "Insert and keep",
+        "palette_clipboard": "Copy only",
+        "palette_export": "Thorns",
+        "notify_ripened": "Thorn kept",
         "transcribing_cancel": "Transcribing… Click to Cancel",
         "notify_title": "Thistelles",
         "notify_busy": "Still transcribing previous clip, please wait",
@@ -226,6 +249,10 @@ class VoiceInputApp(rumps.App):
 
         self._toggle_item = rumps.MenuItem(self._tr("start"))
         self._toggle_item.set_callback(self._on_toggle_clicked)
+        self._palette = None
+        self._slip_open = False
+        self._palette_item = rumps.MenuItem(self._tr("palette"))
+        self._palette_item.set_callback(lambda _: self._toggle_palette())
 
         self._quit_item = rumps.MenuItem(self._tr("quit"))
         self._quit_item.set_callback(lambda _: rumps.quit_application())
@@ -246,6 +273,7 @@ class VoiceInputApp(rumps.App):
 
         self.menu = [
             self._toggle_item,
+            self._palette_item,
             None,
             self._history_menu,
             self._settings_item,
@@ -309,6 +337,9 @@ class VoiceInputApp(rumps.App):
             cfg.save(self._config)
             self._recorder.set_device_by_name(str(value))
         elif key == "hotkey_mode":
+            cfg.save(self._config)
+            self._sync_hotkey()
+        elif key == "palette_hotkey":
             cfg.save(self._config)
             self._sync_hotkey()
         elif key == "mode":
@@ -384,7 +415,10 @@ class VoiceInputApp(rumps.App):
 
         try:
             if self._hotkey_listener is None:
-                tap = hotkeys.HotkeyTap(hotkey_str, on_press, on_release)
+                tap = hotkeys.HotkeyTap(
+                    hotkey_str, on_press, on_release, self._on_palette_hotkey
+                )
+                self._bind_palette(tap)
                 if not tap.start():
                     logger.error(
                         "hotkey: failed to register (accessibility?) — "
@@ -396,11 +430,39 @@ class VoiceInputApp(rumps.App):
                 logger.info("hotkey: ready (%s)", hotkey_str)
             else:
                 self._hotkey_listener.update_hotkey(hotkey_str)
+                self._bind_palette(self._hotkey_listener)
                 logger.info("hotkey: updated (%s)", hotkey_str)
         except ValueError:
             logger.exception("hotkey: invalid config, falling back to default")
             self._config["hotkey"] = cfg.DEFAULTS["hotkey"]
             self._sync_hotkey()
+
+    def _on_palette_hotkey(self):
+        # tap 线程只入队；面板是 AppKit，必须在主线程动。
+        self._queue.put(("palette_toggle", None))
+
+    def _bind_palette(self, tap):
+        raw = str(self._config.get("palette_hotkey") or "")
+        try:
+            tap.update_palette(raw)
+            logger.info("palette hotkey: %s", raw)
+            return
+        except ValueError:
+            logger.warning("palette hotkey rejected: %s", raw)
+        fallback = str(cfg.DEFAULTS["palette_hotkey"])
+        if fallback != raw:
+            self._config["palette_hotkey"] = fallback
+            try:
+                cfg.save(self._config)
+            except Exception:
+                logger.exception("palette hotkey: save failed")
+            try:
+                tap.update_palette(fallback)
+                logger.info("palette hotkey: %s", fallback)
+                return
+            except ValueError:
+                logger.warning("palette hotkey default rejected")
+        tap.clear_palette()
 
     def _schedule_hotkey_retry(self):
         """辅助功能授权通常晚于首次启动完成：周期性重试注册直至成功。
@@ -465,6 +527,10 @@ class VoiceInputApp(rumps.App):
         terms = vocab.load_dictionary_terms()
         if terms:
             parts.append(terms)
+        # 短刺是确认过的重复句，当作名词偏好；长提示词不进，免得挤掉上一段上下文。
+        thorns = " ".join(pipe.bias_terms())
+        if thorns:
+            parts.append(thorns)
         if self._config.get("context_prompt", True) and self._last_text:
             parts.append(self._last_text[-80:])
         prompt = " ".join(parts).strip()
@@ -480,6 +546,16 @@ class VoiceInputApp(rumps.App):
 
         if action == "toggle":
             self._toggle()
+
+        elif action == "palette_toggle":
+            self._toggle_palette()
+
+        elif action == "palette_text":
+            if data and self._slip_open and self._palette is not None:
+                _play_sound("stop")
+                self._palette._insert_text(data)
+            elif data:
+                self._output_text(data, "voice")
 
         elif action == "ptt_down":
             # 模式门禁：非 ptt 配置下一律忽略，杜绝残留事件污染 toggle 行为
@@ -588,7 +664,11 @@ class VoiceInputApp(rumps.App):
             return
         amp = self._recorder.latest_amplitude
         elapsed = self._recorder.elapsed_seconds
-        self._waveform.update(amp, self._format_elapsed(elapsed))
+        label = self._format_elapsed(elapsed)
+        if self._slip_open and self._palette is not None:
+            self._palette._pulse_amp(amp, label)
+        else:
+            self._waveform.update(amp, label)
 
         max_s = int(self._config.get("max_record_s", 600) or 0)
         if max_s > 0 and elapsed >= max_s:
@@ -671,7 +751,10 @@ class VoiceInputApp(rumps.App):
         logger.info("recording: start")
         self._silence_since = None
         self._begin_sleep_assertion()
-        self._waveform.show()
+        if self._slip_open and self._palette is not None:
+            self._waveform.dismiss()
+        else:
+            self._waveform.show()
         self._recorder.start()
         self._timer_amp = rumps.Timer(self._poll_amplitude, 0.03)
         self._timer_amp.start()
@@ -686,6 +769,8 @@ class VoiceInputApp(rumps.App):
             self._timer_amp.stop()
             self._timer_amp = None
         self._waveform.hide()
+        if self._palette is not None:
+            self._palette.rest()
         self.icon = self._icon_idle
 
         wav_path = self._recorder.stop()
@@ -737,21 +822,84 @@ class VoiceInputApp(rumps.App):
                 return
             # 确定性纠正层：按 corrections.md 的「错误 → 正确」逐条替换
             text = vocab.apply_corrections(text, vocab.load_correction_pairs())
-            hist.add(text, self._config["history_limit"])
             self._last_text = text
             logger.info("transcribe: done (%d chars) %s", len(text), text[:60])
-            mode = self._config.get("output_mode", "paste")
-            delay = int(self._config.get("paste_delay_ms", 120))
-            pasted, eff_mode = ins.deliver(text, mode, delay)
-            if eff_mode == "paste":
-                self._queue.put(("notify_pasted", text))
-            else:
-                self._queue.put(("notify_ok", text))
+            # 面板开着时这句话还在编辑，先不投递。
+            if self._slip_open:
+                self._queue.put(("palette_text", text))
+                return
+            self._output_text(text, "voice")
         except Exception:
             logger.exception("transcribe: unexpected error")
             self._queue.put(("notify_inference_error", None))
         finally:
             self._queue.put(("transcribe_done", None))
+
+    def _toggle_palette(self):
+        try:
+            if self._palette is None:
+                from . import palette
+
+                self._palette = palette.Palette.alloc().initWithApp_(self)
+            if self._palette is None:
+                return
+            self._palette.toggle()
+            self._slip_open = bool(self._palette.is_open())
+            if self._recorder.recording:
+                if self._slip_open:
+                    self._waveform.dismiss()
+                else:
+                    self._waveform.show()
+        except Exception:
+            logger.exception("palette: toggle failed")
+
+    def _front_app(self):
+        try:
+            from . import palette
+
+            return palette.front_app()
+        except Exception:
+            logger.debug("front app unavailable", exc_info=True)
+            return "", ""
+
+    def _output_text(self, text, origin, target=None, min_delay=0):
+        """写入历史和账本，再按现有输出方式投递。投递放到后台，避免卡住菜单。"""
+        if target:
+            app_id, app_name = target
+        else:
+            app_id, app_name = self._front_app()
+        hist.add(text, self._config["history_limit"])
+        pipe.record(text, origin, app_id, app_name)
+        self._last_text = text
+        mode = self._config.get("output_mode", "paste")
+        # 面板送出前刚把焦点还给目标应用，比同窗粘贴多等一会儿。
+        delay = max(int(self._config.get("paste_delay_ms", 120) or 0), min_delay)
+
+        def worker():
+            try:
+                pasted, eff = ins.deliver(text, mode, delay)
+            except Exception:
+                logger.exception("deliver failed")
+                self._queue.put(("notify_fail", None))
+                return
+            if eff == "paste" and pasted:
+                self._queue.put(("notify_pasted", text))
+            else:
+                self._queue.put(("notify_ok", text))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def commit_palette(self, text, target):
+        text = (text or "").strip()
+        if not text:
+            return
+        where = target[1] if target else ""
+        logger.info("palette: send %d chars -> %s", len(text), where or "?")
+        self._output_text(text, "slip", target=target, min_delay=200)
+
+    def note_ripened(self, text):
+        preview = (text[:60] + "…") if text and len(text) > 60 else (text or "")
+        notify(self._tr("notify_title"), self._tr("notify_ripened"), preview)
 
     # ── history ─────────────────────────────────────────────────────
 
@@ -882,6 +1030,10 @@ class VoiceInputApp(rumps.App):
         path = os.path.expanduser(f"~/Downloads/thistelles-history-{ts}.txt")
         try:
             count = hist.export_to(path)
+            extra = pipe.export_text(self._tr("palette_export"))
+            if extra:
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write("\n" + extra)
         except Exception:
             logger.exception("history: export failed")
             notify(self._tr("notify_title"), self._tr("notify_fail"), "")
@@ -907,6 +1059,7 @@ class VoiceInputApp(rumps.App):
 
     def _refresh_ui(self):
         self._refresh_toggle_title()
+        self._palette_item.title = self._tr("palette")
         self._settings_item.title = self._tr("settings_open")
         self._history_menu.title = self._tr("history")
         self._history_search_item.title = self._tr("history_search")

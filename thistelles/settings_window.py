@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 GITHUB_URL = "https://github.com/emVisible/Thistelles"
 
-WINDOW_SIZE = (480, 660)
+WINDOW_SIZE = (480, 696)
 
 # 弹出菜单定义：config_key -> [(显示文案, 存储值), ...]
 POPUP_DEFS = {
@@ -240,6 +240,9 @@ class SettingsPanel(NSObject):
         self.hotkeyField = None
         self.rerecordBtn = None
         self.resetHotkeyBtn = None
+        self.paletteField = None
+        self.paletteRecordBtn = None
+        self.captureTarget = "record"
         self.popups = {}          # config_key -> NSPopUpButton
         self.popupValues = {}     # config_key -> [存储值]
         self.mic_device_names = []
@@ -302,6 +305,13 @@ class SettingsPanel(NSObject):
 
     def _demote_policy(self):
         if not self._policy_promoted:
+            return
+        # 输入面板还开着时，把「是我提升的」交给它，避免关设置时把面板打回 accessory。
+        if getattr(self.app, "_slip_open", False):
+            palette = getattr(self.app, "_palette", None)
+            if palette is not None:
+                palette._promoted = True
+            self._policy_promoted = False
             return
         self._policy_promoted = False
         try:
@@ -378,6 +388,30 @@ class SettingsPanel(NSObject):
         self.resetHotkeyBtn.setTarget_(self)
         self.resetHotkeyBtn.setAction_("resetHotkey:")
         content.addSubview_(self.resetHotkeyBtn)
+        advance()
+
+        # ── 输入面板快捷键（与录音热键共用同一个 event tap）──
+        add_label_row("输入快捷键")
+        self.paletteField = NSTextField.textFieldWithString_(
+            symbol_for(str(self.app.config_get("palette_hotkey", "")))
+        )
+        self.paletteField.setFrame_(NSMakeRect(140, state["y"], 128, 26))
+        self.paletteField.setEditable_(False)
+        self.paletteField.setBordered_(True)
+        self.paletteField.setFont_(
+            NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5)
+        )
+        content.addSubview_(self.paletteField)
+
+        self.paletteRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
+        self.paletteRecordBtn.setTarget_(self)
+        self.paletteRecordBtn.setAction_("startPaletteCapture:")
+        content.addSubview_(self.paletteRecordBtn)
+
+        self.paletteResetBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
+        self.paletteResetBtn.setTarget_(self)
+        self.paletteResetBtn.setAction_("resetPaletteHotkey:")
+        content.addSubview_(self.paletteResetBtn)
         advance()
 
         # ── 输出与语言 ──
@@ -533,18 +567,30 @@ class SettingsPanel(NSObject):
     # 2) 按键不会泄漏给其它应用，避免误触系统/其它 app 快捷键
 
     def startCapture_(self, sender):
+        self._begin_capture("record")
+
+    def startPaletteCapture_(self, sender):
+        self._begin_capture("palette")
+
+    def _capture_widgets(self):
+        if self.captureTarget == "palette":
+            return self.paletteField, self.paletteRecordBtn, "palette_hotkey"
+        return self.hotkeyField, self.rerecordBtn, "hotkey"
+
+    def _begin_capture(self, target):
         if self.capturing:
             self._finish_capture(cancel=True)
             return
+        self.captureTarget = target
         self.capturing = True
-        self.rerecordBtn.setTitle_("按下组合键… Esc 取消")
-        self.hotkeyField.setStringValue_("…")
+        field, btn, _key = self._capture_widgets()
+        btn.setTitle_("按下组合键… Esc 取消")
+        field.setStringValue_("…")
         self.app.suspend_global_hotkeys()
         self.captureListener = hotkeys.CaptureTap(self._capture_key)
         if not self.captureListener.start():
             self._finish_capture(cancel=True)
-            self.hotkeyField.setStringValue_("捕获失败（辅助功能权限？）")
-            return
+            field.setStringValue_("捕获失败（辅助功能权限？）")
 
     def _capture_key(self, vk: int, flags: int):
         """tap 线程回调：只做纯计算，UI 更新经主线程选择器落地。"""
@@ -563,27 +609,40 @@ class SettingsPanel(NSObject):
         )
 
     def applyCapture_(self, hk):
-        """主线程落地：回显 + 持久化 + 重挂全局热键。"""
+        """主线程落地：回显 + 持久化 + 重挂全局热键。两个热键不能是同一个组合。"""
         if not self.capturing:
             return
-        self.hotkeyField.setStringValue_(symbol_for(hk))
-        self.app.apply_config("hotkey", hk)
+        field, _btn, key = self._capture_widgets()
+        other = "hotkey" if key == "palette_hotkey" else "palette_hotkey"
+        if hk == str(self.app.config_get(other, "")):
+            logger.info("settings: %s collides with %s", hk, other)
+            field.setStringValue_(symbol_for(str(self.app.config_get(key, ""))))
+            self._finish_capture(cancel=True)
+            return
+        field.setStringValue_(symbol_for(hk))
+        self.app.apply_config(key, hk)
         self._finish_capture(cancel=False)
 
     def resetHotkey_(self, sender):
-        """恢复出厂默认快捷键；捕获进行中则先取消捕获。"""
+        self._reset_hotkey("hotkey")
+
+    def resetPaletteHotkey_(self, sender):
+        self._reset_hotkey("palette_hotkey")
+
+    def _reset_hotkey(self, key):
+        """恢复出厂默认；捕获进行中则先取消捕获。"""
         if self.capturing:
             self._finish_capture(cancel=True)
-        default = cfg.DEFAULTS["hotkey"]
-        self.hotkeyField.setStringValue_(symbol_for(default))
-        self.app.apply_config("hotkey", default)
+        default = cfg.DEFAULTS[key]
+        field = self.paletteField if key == "palette_hotkey" else self.hotkeyField
+        field.setStringValue_(symbol_for(default))
+        self.app.apply_config(key, default)
 
     def cancelCapture_(self, _):
         if not self.capturing:
             return
-        self.hotkeyField.setStringValue_(
-            symbol_for(str(self.app.config_get("hotkey", "")))
-        )
+        field, _btn, key = self._capture_widgets()
+        field.setStringValue_(symbol_for(str(self.app.config_get(key, ""))))
         self._finish_capture(cancel=True)
 
     def _finish_capture(self, cancel=False):
@@ -594,7 +653,9 @@ class SettingsPanel(NSObject):
                 pass
             self.captureListener = None
         self.capturing = False
-        self.rerecordBtn.setTitle_("重新录制")
+        _field, btn, _key = self._capture_widgets()
+        if btn is not None:
+            btn.setTitle_("重新录制")
         if cancel:
             self.app.resume_global_hotkeys()
 

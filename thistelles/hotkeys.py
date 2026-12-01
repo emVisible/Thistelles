@@ -161,13 +161,13 @@ class _BaseTap:
 
 
 class HotkeyTap(_BaseTap):
-    """录音热键。toggle / ptt 共用同一常驻 tap：
-    - 组合键变更走 update_hotkey() 原地更新，不重建端口
-      （频繁销毁重建会让系统逐渐拒绝 CGEventTapCreate）
-    - ptt 语义由调用方在回调里按当前模式自行分流
+    """录音热键，并可在同一常驻 tap 上再认一个面板热键。
+
+    不另建端口：频繁销毁重建会让系统逐渐拒绝 CGEventTapCreate。
+    ptt 语义由调用方在回调里按当前模式自行分流。
     """
 
-    def __init__(self, hotkey_str: str, on_press, on_release=None):
+    def __init__(self, hotkey_str: str, on_press, on_release=None, on_palette=None):
         super().__init__(listen_only=False, callback=self._handle)
         self._mods, self._vk = parse_hotkey(hotkey_str)
         if not self._mods or self._vk is None:
@@ -175,6 +175,10 @@ class HotkeyTap(_BaseTap):
         self._press = on_press
         self._release = on_release
         self._armed = False
+        self._palette_press = on_palette
+        self._palette_mods: set[str] = set()
+        self._palette_vk = None
+        self._palette_armed = False
 
     def update_hotkey(self, hotkey_str: str):
         """原地换键；解析失败抛 ValueError 且保持原配置不变。"""
@@ -183,6 +187,21 @@ class HotkeyTap(_BaseTap):
             raise ValueError(f"unsupported hotkey: {hotkey_str!r}")
         self._mods, self._vk = mods, vk
         self._armed = False
+
+    def update_palette(self, hotkey_str: str):
+        """原地换面板热键。解析失败或与录音热键相同则抛 ValueError，原配置保留。"""
+        mods, vk = parse_hotkey(hotkey_str)
+        if not mods or vk is None:
+            raise ValueError(f"unsupported hotkey: {hotkey_str!r}")
+        if mods == self._mods and vk == self._vk:
+            raise ValueError(f"palette hotkey collides with record hotkey: {hotkey_str!r}")
+        self._palette_mods, self._palette_vk = mods, vk
+        self._palette_armed = False
+
+    def clear_palette(self):
+        self._palette_mods = set()
+        self._palette_vk = None
+        self._palette_armed = False
 
     def _handle(self, proxy, etype, event):
         # 注意：本回调返回值直达 CoreGraphics——必须返回原始 event（放行）
@@ -198,9 +217,15 @@ class HotkeyTap(_BaseTap):
             return event
         return None if swallow else event
 
+    def _palette_hit(self, flags: int, kc: int) -> bool:
+        if self._palette_vk is None:
+            return False
+        return combo_matches(flags, kc, self._palette_mods, self._palette_vk)
+
     def _dispatch(self, etype, flags: int, kc: int) -> bool:
         """纯逻辑判定：True=吞掉（命中组合键），False=放行。可单测。"""
         hit = combo_matches(flags, kc, self._mods, self._vk)
+        palette_hit = self._palette_hit(flags, kc)
         mods_held = all(flags & MOD_FLAGS[m] for m in self._mods)
 
         if etype == EVENT_FLAGS:
@@ -216,13 +241,20 @@ class HotkeyTap(_BaseTap):
                 self._armed = False  # 复位以支持 toggle 再次按下
                 if had and self._release is not None:
                     self._release()
-            return hit
+            # 修饰键先松开时 keyUp 不再命中组合，仍要解锁，否则下一次面板热键被吃掉
+            if self._palette_vk is not None and kc == self._palette_vk:
+                self._palette_armed = False
+            return hit or palette_hit
 
         # keyDown；_armed 兼防物理按住时的系统 auto-repeat 连发
         if hit and not self._armed:
             self._armed = True
             self._press()
-        return hit
+        if palette_hit and not self._palette_armed:
+            self._palette_armed = True
+            if self._palette_press is not None:
+                self._palette_press()
+        return hit or palette_hit
 
 
 class CaptureTap(_BaseTap):

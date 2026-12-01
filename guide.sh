@@ -90,6 +90,7 @@ _make_app() {
     local pybin; pybin="$(uv tool dir)/thistelles/bin/python3"
     [[ -x "$pybin" ]] || { echo "Error: $APP not installed. Run 'bash guide.sh install' first."; exit 1; }
     local ver; ver=$(thistelles --version 2>/dev/null | awk '{print $2}'); [[ -n "$ver" ]] || ver="0.0.0"
+    local venv_root; venv_root="$(dirname "$(dirname "$pybin")")"
 
     echo "==> Building $APP_BUNDLE (v$ver)"
     rm -rf "$APP_BUNDLE"
@@ -118,7 +119,6 @@ _make_app() {
     # 故默认以其为中心合成圆角底板的标准图标。
     local src_icon="thistelles/assets/mic_idle.png"
     local icon_master="$APP_BUNDLE/Contents/Resources/app_icon_master.png"
-    local venv_root; venv_root="$(dirname "$(dirname "$pybin")")"
 
     if [[ -f "assets/app_icon.icns" ]]; then
         cp -f "assets/app_icon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
@@ -192,7 +192,7 @@ PYGEN
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>zh-CN</string>
-    <key>CFBundleExecutable</key><string>Thistelles</string>
+    <key>CFBundleExecutable</key><string>PythonRuntime</string>
     <key>CFBundleIdentifier</key><string>com.thistelles.app</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Thistelles</string>
@@ -203,23 +203,20 @@ PYGEN
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>LSUIElement</key><true/>
+    <key>LSEnvironment</key>
+    <dict>
+        <key>__PYVENV_LAUNCHER__</key><string>$pybin</string>
+        <key>VIRTUAL_ENV</key><string>$venv_root</string>
+        <key>PYTHONPATH</key><string>$APP_BUNDLE/Contents/Resources</string>
+    </dict>
     <key>NSMicrophoneUsageDescription</key><string>语音输入需要使用麦克风录音并在本地转写。</string>
 </dict>
 </plist>
 PLIST
 
-    local venv_root; venv_root="$(dirname "$(dirname "$pybin")")"
-    local macos_dir; macos_dir="$APP_BUNDLE/Contents/MacOS"
-
-    cat > "$APP_BUNDLE/Contents/MacOS/Thistelles" <<LAUNCH
-#!/bin/bash
-# 包内符号链接启动时 CParse 不解析符号链接找 pyvenv.cfg，
-# 必须显式指向真实 venv 解释器，否则 site-packages 缺失无法导入
-export __PYVENV_LAUNCHER__="$pybin"
-export VIRTUAL_ENV="$venv_root"
-exec "$macos_dir/PythonRuntime" -c 'import sys; from thistelles.cli import entry; sys.exit(entry())' "\$@"
-LAUNCH
-    chmod +x "$APP_BUNDLE/Contents/MacOS/Thistelles"
+    # 主程序必须是监听快捷键的那个 Mach-O。外壳脚本的签名和进程对不上，
+    # 系统设置里勾着辅助功能，热键仍然创建失败。
+    cp -f packaging/sitecustomize.py "$APP_BUNDLE/Contents/Resources/sitecustomize.py"
 
     # ── ad-hoc 深签名：赋予 bundle 稳定代码身份 ──
     # 未签名的 bundle 在新版 macOS 上无法被 TCC 稳定归属（授权弹窗显示
