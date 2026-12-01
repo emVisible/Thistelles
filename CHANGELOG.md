@@ -2,6 +2,28 @@ Changelog
 
 ## [Unreleased]
 
+### Fixed（没贴上的句子不再进账本）
+
+- **`deliver` 分不清「写回了」和「留在剪贴板上」**。`paste` 模式事件没发出去、
+  上一份剪贴板已写回的路径，和 clipboard 模式、无辅助功能降级一样返回
+  `(False, "clipboard")`，但那时新文本已经不在剪贴板里了。调用方无从分辨，
+  于是没贴上的句子在 `deliver` 返回前就被 `pipe.record` 记进账本，
+  短语 `uses` 跟着涨、结刺次数也算上
+- 该路径改为返回 `(False, "reverted")`；上一份为空、没写回时保持
+  `(False, "clipboard")`（文字还在剪贴板上，仍算送达）。clipboard / both /
+  无辅助功能 / paste 成功返回值不变
+- 新增 `inserter.landed(eff)` 作为唯一判据：`clipboard` / `paste` / `both` 为真，
+  `reverted` 为假。不碰 AppKit，可纯值测试
+- `main._output_text`：`hist.add` 与 `_last_text` 仍在线程前（历史和「再次插入」
+  要留），`pipe.record` 挪到 `deliver` 之后，只在 `landed(eff)` 为真时调用；
+  线程抛错不记。`_on_history_reinsert` 仍不记
+- 通知按 `eff` 判断：只有 `reverted` 或线程抛错才说「没能插入到光标处」；
+  无辅助功能降级、both 粘贴失败但文字仍在剪贴板、clipboard 模式都回到
+  「已复制到剪贴板」
+- 测试：`test_inserter` 8 → 11，`test_routing` 23 → 31。后者真正执行
+  `_output_text` 的源码（不导入 rumps）观察账本与通知，并把两处重新变回
+  旧写法都验证会红
+
 ### Fixed（投递收紧：失败写回剪贴板，通知说真话，再次插入不二次记账）
 
 - **粘贴失败会把上一份剪贴板永久弄丢**。`inserter.deliver` 在 `paste` 模式下

@@ -98,12 +98,23 @@ def set_clipboard(text: str) -> bool:
         return False
 
 
+def landed(eff: str) -> bool:
+    """文本是否真的落到了用户能用的地方（光标处或剪贴板）。
+
+    只有 'reverted' 是两头落空：粘贴事件没发出去，上一份剪贴板也已写回，
+    这句话哪儿都不在。调用方据此决定要不要记账、该怎么通知。
+    """
+    return eff in ("clipboard", "paste", "both")
+
+
 def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
     """Deliver text per output mode.
 
     Returns (pasted, effective_mode). Clipboard always ends up with a usable
     result: in 'both' it keeps the text; in 'paste' the previous clipboard
-    content is restored after the target app consumes it.
+    content is restored after the target app consumes it. The one exception
+    is 'reverted' — paste failed and the previous clipboard was written back,
+    so the text is nowhere. See landed().
     """
     if not accessibility_trusted(prompt=False):
         set_clipboard(text)
@@ -135,7 +146,11 @@ def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
     # 粘贴没发出去（例如辅助功能拒收 CGEvent）：这句话根本没到光标处，
     # 剪贴板里留着它只会顶掉用户原来的内容。上一份还在就直接写回，
     # 不必再等 0.6 秒的线程——根本没有人会来消费这次粘贴。
+    # 写回意味着新文本哪儿都不在了，这与「它留在剪贴板上」是两回事，
+    # 调用方要能分辨，所以返回 'reverted' 而不是 'clipboard'。
     if prev_clipboard:
         set_clipboard(prev_clipboard)
+        return False, "reverted"
 
+    # 上一份是空的：没有可写回的，新文本还留在剪贴板上，仍算送达。
     return False, "clipboard"

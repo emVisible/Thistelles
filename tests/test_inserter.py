@@ -83,13 +83,15 @@ class InserterTest(unittest.TestCase):
         with mock.patch.object(ins, "set_clipboard", side_effect=record), \
              mock.patch.object(ins, "paste_at_cursor", return_value=False):
             pasted, eff = self._run("paste")
-        self.assertEqual((pasted, eff), (False, "clipboard"))
+        # reverted 才是真话：文字没到光标处，剪贴板也写回了，两头落空。
+        self.assertEqual((pasted, eff), (False, "reverted"))
         # 返回前就已经写完：hello 写进去，previous 立刻写回
         self.assertEqual(writes, ["hello", "previous"])
         self.assertEqual(self.clipboard["v"], "previous")
 
     def test_failed_paste_with_empty_previous_clipboard_writes_once(self):
         # 上一份是空的：没有什么可写回的，也不要多此一举。
+        # 此时新文本还在剪贴板上，仍然算送达——不是 reverted。
         writes = []
         with mock.patch.object(
             ins, "set_clipboard", side_effect=lambda t: writes.append(t) or True
@@ -105,6 +107,26 @@ class InserterTest(unittest.TestCase):
             pasted, eff = self._run("both")
         self.assertEqual((pasted, eff), (False, "both"))
         self.assertEqual(self.clipboard["v"], "hello")
+
+
+class LandedTest(unittest.TestCase):
+    """landed() 是「这句话到底送没送到」的唯一判据，调用方据此记账/通知。
+
+    它不碰 AppKit，可以纯值测试。
+    """
+
+    def test_delivered_modes_report_landed(self):
+        for eff in ("clipboard", "paste", "both"):
+            self.assertTrue(ins.landed(eff), f"{eff} 应算送达")
+
+    def test_reverted_is_not_landed(self):
+        # 粘贴没发出去、剪贴板也写回了：这句话哪儿都不在。
+        self.assertFalse(ins.landed("reverted"))
+
+    def test_unknown_mode_is_not_landed(self):
+        # 保守：认不出的结果不能当作已送达去记账。
+        self.assertFalse(ins.landed(""))
+        self.assertFalse(ins.landed("something-else"))
 
 
 if __name__ == "__main__":

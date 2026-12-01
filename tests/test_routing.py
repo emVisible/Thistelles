@@ -7,6 +7,7 @@
 
 import ast
 import textwrap
+import types
 import unittest
 from pathlib import Path
 
@@ -314,6 +315,173 @@ class HonestNotifications(unittest.TestCase):
         self.assertIsNotNone(strings)
         for loc in ("zh-CN", "en-US"):
             self.assertIn("notify_insert_failed", strings[loc])
+
+
+class DeliverLedgerGate(unittest.TestCase):
+    """账本只在文字真的送达后记一笔。
+
+    `deliver` 的返回值里，`reverted`（粘贴没发出去、剪贴板也写回了）与
+    `clipboard`（文字留在剪贴板上）以前长得一模一样，调用方分不清，于是
+    没贴上的句子也被 `pipe.record` 记进账本，短语 uses 跟着涨。
+
+    这里真正执行 main.py 里的 `_output_text`（源码取出后编译，不导入 rumps），
+    用假的 self/队列观察「记账 + 通知」两条结果。
+    """
+
+    def setUp(self):
+        self.src = (ROOT / "thistelles" / "main.py").read_text(encoding="utf-8")
+        self.recorded = []
+        self.history = []
+        self.loop = []
+        self.self_obj = None
+
+    def _run_output_text(self, deliver_result, mode="paste", raises=None):
+        import sys
+
+        sys.path.insert(0, str(ROOT))
+        from thistelles import inserter
+
+        tree = ast.parse(self.src)
+        fn = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "_output_text"
+        )
+        seg = ast.parse(textwrap.dedent(ast.get_source_segment(self.src, fn))).body[0]
+        ast.fix_missing_locations(seg)
+
+        # 线程同步执行：断言不必等后台线程。
+        class SyncThread:
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        class Queue:
+            def put(self, item):
+                self.outer.loop.append(item[0])
+
+        Queue.outer = self
+        deliver_calls = []
+
+        def deliver(text, m, delay):
+            deliver_calls.append((text, m, delay))
+            if raises:
+                raise raises
+            return deliver_result
+
+        ns = {
+            "hist": types.SimpleNamespace(add=lambda t, l: self.history.append(t)),
+            "pipe": types.SimpleNamespace(
+                record=lambda *a: self.recorded.append(a)
+            ),
+            "cfg": types.SimpleNamespace(route_for=lambda c, b: mode),
+            # landed 用真身：main 与 inserter 若对结果的理解漂移，这里会红。
+            "ins": types.SimpleNamespace(
+                deliver=deliver, landed=inserter.landed
+            ),
+            "logger": types.SimpleNamespace(
+                info=lambda *a, **k: None,
+                exception=lambda *a, **k: None,
+            ),
+            "threading": types.SimpleNamespace(Thread=SyncThread),
+        }
+        self.self_obj = type("App", (), {
+            "_config": {"history_limit": 100, "output_mode": "paste",
+                        "paste_delay_ms": 120},
+            "_front_app": lambda _s: ("com.example.app", "Mail"),
+            "_queue": Queue(),
+            "_last_text": "",
+        })()
+        exec(compile(ast.Module(body=[seg], type_ignores=[]), "<_output_text>", "exec"), ns)
+        ns["_output_text"](self.self_obj, "hello", "voice")
+        return deliver_calls
+
+    def test_reverted_records_nothing(self):
+        # 请求粘贴、返回 reverted：话没到光标处，剪贴板也写回了。
+        self._run_output_text((False, "reverted"))
+        self.assertEqual(self.recorded, [], "reverted 不该记账")
+        self.assertEqual(self.loop, ["notify_insert_failed"])
+
+    def test_reverted_still_keeps_history_and_last_text(self):
+        # 历史与「再次插入」仍要留：用户还得能重投这句话。
+        self._run_output_text((False, "reverted"))
+        self.assertEqual(self.history, ["hello"])
+        self.assertEqual(self.self_obj._last_text, "hello")
+
+    def test_no_accessibility_downgrade_still_records(self):
+        # 无辅助功能降级：文字留在剪贴板，用户拿得到，仍算送出。
+        deliver_calls = self._run_output_text((False, "clipboard"))
+        self.assertEqual(len(self.recorded), 1)
+        self.assertEqual(self.recorded[0][0], "hello")
+        self.assertEqual(self.recorded[0][1], "voice")
+        self.assertEqual(deliver_calls[0][1], "paste", "配置里的模式仍是 paste")
+        self.assertEqual(self.loop, ["notify_ok"], "文字在剪贴板上，说已复制")
+
+    def test_clipboard_mode_records(self):
+        self._run_output_text((False, "clipboard"), mode="clipboard")
+        self.assertEqual(len(self.recorded), 1)
+        self.assertEqual(self.loop, ["notify_ok"])
+
+    def test_both_mode_paste_failure_still_records(self):
+        # both 粘贴失败但文字留在剪贴板：仍记，仍说已复制。
+        self._run_output_text((False, "both"), mode="both")
+        self.assertEqual(len(self.recorded), 1)
+        self.assertEqual(self.loop, ["notify_ok"])
+
+    def test_paste_success_records_and_says_inserted(self):
+        self._run_output_text((True, "paste"))
+        self.assertEqual(len(self.recorded), 1)
+        self.assertEqual(self.loop, ["notify_pasted"])
+
+    def test_thread_exception_records_nothing(self):
+        self._run_output_text(None, raises=RuntimeError("boom"))
+        self.assertEqual(self.recorded, [], "投递抛错不该记账")
+        self.assertEqual(self.loop, ["notify_insert_failed"])
+
+    def test_record_happens_after_deliver(self):
+        # 顺序是本质：账本取决于投递结果，不能提前记。
+        import sys
+
+        sys.path.insert(0, str(ROOT))
+        from thistelles import inserter
+
+        tree = ast.parse(self.src)
+        fn = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "_output_text"
+        )
+        worker_src = next(
+            ast.get_source_segment(self.src, n)
+            for n in fn.body
+            if isinstance(n, ast.FunctionDef) and n.name == "worker"
+        )
+        worker = ast.parse(textwrap.dedent(worker_src)).body[0]
+        calls = [
+            n for n in ast.walk(worker)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr in ("deliver", "record", "landed")
+        ]
+        attrs = [c.func.attr for c in calls]
+        self.assertIn("deliver", attrs)
+        self.assertIn("landed", attrs)
+        self.assertIn("record", attrs)
+        deliver_line = next(c.lineno for c in calls if c.func.attr == "deliver")
+        record_call = next(c for c in calls if c.func.attr == "record")
+        self.assertLess(deliver_line, record_call.lineno, "record 必须在 deliver 之后")
+        # record 必须被 `if landed(eff):` 守着
+        guard_tests = [
+            n.test for n in ast.walk(worker)
+            if isinstance(n, ast.If) and "landed" in ast.unparse(n.test)
+        ]
+        self.assertTrue(guard_tests, "必须有 if landed(...) 守卫")
+        # 直接按节点包含关系判断：record 的调用点落在某个 landed 守卫的 body 里
+        bodies = []
+        for n in ast.walk(worker):
+            if isinstance(n, ast.If) and "landed" in ast.unparse(n.test):
+                bodies.extend(ast.walk(stmt) for stmt in n.body)
+        flat = [c for group in bodies for c in group]
+        self.assertIn(record_call, flat, "record 应包在 `if ins.landed(eff):` 里")
 
 
 if __name__ == "__main__":

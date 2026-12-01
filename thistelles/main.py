@@ -879,13 +879,12 @@ class VoiceInputApp(rumps.App):
             return "", ""
 
     def _output_text(self, text, origin, target=None, min_delay=0):
-        """写入历史和账本，再按现有输出方式投递。投递放到后台，避免卡住菜单。"""
+        """写入历史，再按现有输出方式投递。投递放到后台，避免卡住菜单。"""
         if target:
             app_id, app_name = target
         else:
             app_id, app_name = self._front_app()
         hist.add(text, self._config["history_limit"])
-        pipe.record(text, origin, app_id, app_name)
         self._last_text = text
         # 按前台应用覆盖投递方式（ADR 020）。查不到就退回全局 output_mode，
         # bundle id 精确匹配——猜错会把话粘进密码框。
@@ -902,15 +901,21 @@ class VoiceInputApp(rumps.App):
             except Exception:
                 logger.exception("deliver failed")
                 # 投递炸了不等于没听清：文案必须说「没插进去」，别让人以为要重说。
+                # 话没送到，账本也不该记——否则短语 uses 会被没发生的事推着涨。
                 self._queue.put(("notify_insert_failed", None))
                 return
-            if eff == "paste" and pasted:
-                self._queue.put(("notify_pasted", text))
-            elif not pasted and mode != "clipboard":
-                # 本该粘贴、事件却没发出去：话没到光标处。
-                # 这里也不能说「已复制」——失败路径会把剪贴板写回上一份。
+            # 历史在线程前就写好了（「再次插入」要用），账本必须等投递结果：
+            # 只有真送到了（reverted 之外）才记一笔，重投也不会重复记。
+            if ins.landed(eff):
+                pipe.record(text, origin, app_id, app_name)
+            if eff == "reverted":
+                # 粘贴没发出去，剪贴板也写回了：这句话哪儿都不在。
                 self._queue.put(("notify_insert_failed", None))
+            elif eff == "paste" and pasted:
+                self._queue.put(("notify_pasted", text))
             else:
+                # clipboard、无辅助功能降级、both 粘贴失败但文字仍在剪贴板：
+                # 文字都还拿得到，就说实话「已复制到剪贴板」。
                 self._queue.put(("notify_ok", text))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1001,16 +1006,17 @@ class VoiceInputApp(rumps.App):
 
         def worker():
             try:
-                pasted, _eff = ins.deliver(text, mode, delay)
+                pasted, eff = ins.deliver(text, mode, delay)
             except Exception:
                 logger.exception("reinsert failed")
                 self._queue.put(("notify_insert_failed", None))
                 return
-            if mode == "paste" and pasted:
-                self._queue.put(("notify_pasted", text))
-            elif mode != "clipboard" and not pasted:
+            if eff == "reverted":
                 self._queue.put(("notify_insert_failed", None))
+            elif eff == "paste" and pasted:
+                self._queue.put(("notify_pasted", text))
             else:
+                # 文字仍拿得到（仅复制 / 降级 / both 粘贴失败）：说「已复制」。
                 self._queue.put(("notify_ok", text))
 
         threading.Thread(target=worker, daemon=True).start()
