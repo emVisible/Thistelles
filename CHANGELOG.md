@@ -1,5 +1,122 @@
 Changelog
 
+## [Unreleased]
+
+### Fixed（重建指纹含路径 → 每次 install 都换 cdhash）
+
+- **`.build-stamp` 里放了解析后的解释器路径**。uv 升级 patch 版会多出一个目录
+  （`cpython-3.10-macos-...` → `cpython-3.10.22-macos-...`），同一份二进制、
+  路径却变了 → 指纹永远对不上 → **每次 `install` 都重建 → cdhash 每次变
+  → 辅助功能授权每次失效**。这是「授权完又失效」的最后一块
+- 改为对**二进制内容**取 sha256，不含路径：`版本|解释器sha|sitecustomize sha`。
+  实测连跑三次 install，cdhash 稳定在同一值
+- 补 4 条断言锁住不变量：必须 `shasum "$py_src"`、不得拼路径、必须含
+  sitecustomize、不得含 `guide.sh`（那会让每次改脚本都换 cdhash）
+- 需强制重建时用 `THISTELLES_REBUILD=1`，不靠改指纹间接达成
+- 测试 167 → 174
+
+### Fixed（辅助功能授权"开了也不生效"的根因）
+
+- **`guide.sh install` 每次 `rm -rf` 整个 `.app`** → 新 cdhash → 系统设置里那条
+  辅助功能授权立刻失效。用户「移除再添加」多少次都没用，下次 install 又废掉。
+  而 `.app` 里**不含业务代码**（代码在 site-packages，包外），只有 Python 运行时 +
+  图标 + 静态 sitecustomize，内容本可不重建。
+  已改为**幂等**：只有运行时路径/版本变了、或签名损坏才重建。实测连跑两次
+  install，cdhash 稳定不变
+- **doctor 用子进程查 AX**：那是 doctor 从当前 shell 起的进程，会继承宿主终端
+  （Orca / Warp）的辅助功能授权，于是在应用自己没权限时也报 True。
+  现在只信 TCC 的 csreq + 应用自己的 hotkey 日志
+- **「下一步」对授权问题给错指令**：原先一律说 `bash guide.sh install`，
+  但重装只会在重建时换 cdhash，让授权再失配一次。现在按失败类型分流
+- **hotkey ready 后仍报失败**：`ax_trusted` 只在失败分支写，用它判断当前状态会
+  永远停在 False。改以 `hotkey: ready` 为准
+- 测试 161 → 167
+
+### Fixed（`.app` 启动即退出，回归）
+
+- **`.app` 从 LaunchServices 启动时立刻退出**，stderr 是
+  「thistelles: 没有找到 /Applications/Thistelles.app」——`.app` 明明在磁盘上。
+  根因是上一版加的守卫把「**已经在 bundle 内**」和「**没有 .app**」混成一个 bool：
+  `_forward_to_bundle()` 在已有 bundle 身份时返回 False，守卫就当没装，`return 1`，
+  `main()` 从不执行，菜单栏与热键代码走不到
+- 拆成 `_in_bundle()` 独立判断；已在 bundle 内直接进 `main()`
+- 补 3 条测试。其中 `test_bundle_path_reaches_main` 验证「bundle 分支先于没装报错」，
+  删掉该分支会立刻转红
+- doctor 增加输出：签名完整时额外提示 TCC 的 csreq 可能仍指向旧 cdhash
+  （用户库 TCC.db 不含 Accessibility，读不到就明说，不静默）
+
+### Added（按词/字边界编辑）
+
+- **⌥⌫ 按词或字删一段**（`thistelles/tok.py`）：中文按字、英文按词、
+  标识符整段、运算符和标点各自成段。**没用 BPE 分词器**——中文无空格，
+  BPE 会把一个词切成 1-3 个 token，删一次留半截字；英文会切成 run+ning，
+  删一半得到 run。判据是「删完剩下的是不是一个人会写出来的东西」。
+  普通 ⌫ 仍交回 NSTextView（光标位置与选区行为不能坏）
+- **Tab 逐段接受补全**：Tab 一次接一个词/字，连按逐个接；**Shift+Tab 一次接完**
+  （原来的行为）。逐段接受时 `_suffix` 会跟着重算，所以连按是连续的
+- 测试 142 → 158。Tab 那条第一版只检查 `tok.next_unit` 出现在源码里，
+  把 `full[:cut]` 改成 `full` 时照样绿；改成 AST 检查「存在只接前 cut 个字符的切片」
+  后能抓住了（两个方向都用变异验证过）
+
+### Fixed
+
+- **`guide.sh doctor` 在未安装时跑不完**：`set -e` 让它在「依赖检查」后中断，
+  而那正是用户最需要结论的时刻。三处 `$(...)` 缺 `|| true`（辅助功能、热键日志、
+  麦克风状态），现在每条检查独立失败、互不连坐
+- **`doctor` 缺 uv 时裸报 `uv: command not found`**：bash 错误与体检结论混在一起，
+  用户会以为应用坏了。现在识别为一条明确 ❌ 并给出安装命令
+- **未安装时把「没装」误报成「缺依赖」/「未授权」**：`_tpython` 必然失败，
+  逐个 import 只会指向错误的下一步（去装依赖、去系统设置找一个不存在的应用）。
+  现在这两项在未安装时跳过并标注
+- **`doctor` 打出 `安装=da39a3ee`**：未安装时 `_stamp_pkg` 读到不存在的路径，
+  `shasum` 收到空输入，吐出空串的 SHA1 前缀——那看起来像真版本号。现在跳过对比
+- **`doctor` 有 fail 却不给下一步**：现在按顺序列出「先做什么」，
+  且 uv 缺失时把它排在 `install` 之前（否则用户会白跑一次）
+- **装完 `.app` 启动即崩**（`init_fs_encoding` / `No module named 'encodings'`）：
+  `_make_app` 只拷了解释器二进制，没拷标准库——uv 的 standalone CPython 靠
+  **相对 `sys.executable`** 定位 `lib/python3.x/`，离开原目录就找不到。
+  `__PYVENV_LAUNCHER__` 救不了：它在解释器初始化**之后**才生效，
+  而崩溃发生在 `init_fs_encoding`，比它更早。修法：连标准库一起拷进
+  `Contents/lib/`，体积 0 → 约 30MB，换来 bundle 自包含
+- **`set -e` 陷阱**：`$(ls -d ... | head -1)` 在管道提前关闭时返回非零，
+  会让整个命令替换失败；改为 for 循环逐个探测
+
+- **装完 `.app` 启动即崩**：`Fatal Python error: init_fs_encoding` /
+  `ModuleNotFoundError: No module named 'encodings'`。根因是 `_make_app` 只拷了
+  解释器二进制，没拷标准库——uv 的 standalone CPython 靠**相对 `sys.executable`**
+  定位 `lib/python3.x/`，二进制一离开原运行时目录就找不到。
+  `__PYVENV_LAUNCHER__` 救不了：它在解释器初始化**之后**才生效，
+  而崩溃发生在 `init_fs_encoding` 阶段，比它更早
+- 修法：连 `lib/python3.x` 一起拷进 `Contents/lib/`，让相对路径重新成立。
+  体积从 0 增到约 30MB（二进制 14MB + 标准库 30MB），换来 bundle 自包含
+- 顺手修一个 `set -e` 陷阱：`$(ls -d ... | head -1)` 在管道提前关闭时返回非零，
+  会让整个命令替换失败；改为 for 循环逐个探测
+
+### Added（投递路由与焦点恢复）
+
+- **按前台应用覆盖投递方式**：`config.app_routes` 用 bundle id 精确匹配，
+  查到就覆盖全局 `output_mode`，查不到退回默认。预置三条依据是「粘错了会出事」：
+  终端只复制不粘贴（自动回车有风险）、VSCode 走粘贴。
+  `config.route_for()` 是唯一判据，不做模糊匹配——把话粘进密码框的代价太大
+- **焦点恢复改为 pid 优先**：`_capture_target` 额外记 `front_app_pid()`，
+  `_activate_target` 先按 pid 精确找，pid 死了才降级到 bundle。
+  旧实现只按 bundle 遍历，同应用多实例时会激活错的窗口，且失败只 `logger.debug`
+  —— 用户看到的是「投递没了」却查不到原因。现在失败打 `logger.warning`
+- 测试 130 → 142。焦点那两条用 AST 而非文本匹配：
+  `if False and pid:` 这类短路能让字符串检查照样通过（实测过）
+
+### Fixed
+
+- `config.py` 里 `OUTPUT_MODES` / `HOTKEY_MODES` 各定义了两次，删掉重复
+
+### Added
+
+- **README 补 uv 安装命令**：此前只写「需要 uv」而不给命令，用户卡在第一步。
+  中英两份都补了 Homebrew 与官方脚本两种方式，并写明 Python ≥ 3.10 由 uv 管理
+- **`guide.sh install` 的缺 uv 提示可执行**：从一行 URL 改为带安装命令与验证步骤的多行说明
+- **`tests/test_guide.py`（12 条）**：此前 `guide.sh` 零测试，这是它反复出问题的原因。
+  覆盖语法、缺 uv 时的 doctor 行为、install 提示、README 必含项
+
 ## [0.12.0] - 2026-08-23
 
 ### Fixed

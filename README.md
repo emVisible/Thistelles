@@ -48,20 +48,39 @@
 
 ## 🚀 快速开始
 
+### 前置：装 uv
+
+`uv` 是本项目唯一的构建与安装依赖，它自带 Python 管理，**不需要预装 Python**。
+
+```bash
+# 方式一：Homebrew
+brew install uv
+
+# 方式二：官方安装脚本（无需 Homebrew）
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+装完确认：`uv --version`。
+
+> 若跳过这一步直接跑 `guide.sh install`，脚本会报 `'uv' not found` 并退出。
+> 不确定缺什么时先跑 `bash guide.sh doctor`——它会指出缺的每一项和下一步。
+
+### 安装
+
 ```bash
 git clone https://github.com/emVisible/Thistelles.git
 cd Thistelles
 bash guide.sh install          # 一站式：构建安装 + /Applications 启动（交互式引导）
 ```
 
-> 需要 [uv](https://docs.astral.sh/uv/) 与 macOS 12+（Apple Silicon）。
+> 环境要求：macOS 12+（Apple Silicon）、Python ≥ 3.10（由 uv 自动管理）。
 > 首次启动会请求 **麦克风** 与 **辅助功能** 权限，按提示授权即可。
 
 ### 常用命令
 
 ```bash
 bash guide.sh install          # 升级 / 重装：重复执行即可（幂等）
-bash guide.sh models            # 仅下载转写模型（约 1.8GB）
+bash guide.sh models           # 仅下载转写模型（约 1.8GB）
 bash guide.sh uninstall         # 卸载（交互区分：半卸载保留模型与数据 / 全卸载）
 bash guide.sh                   # 交互菜单（兼作状态总览）
 ```

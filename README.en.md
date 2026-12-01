@@ -43,7 +43,24 @@ cd Thistelles
 bash guide.sh install          # all-in-one: build, install & launch from /Applications
 ```
 
-> Requires [uv](https://docs.astral.sh/uv/) and macOS 12+ (Apple Silicon).
+### Prerequisite: install uv
+
+`uv` is the only build/install dependency. It manages Python itself, so **no preinstalled Python is required**.
+
+```bash
+# Option 1: Homebrew
+brew install uv
+
+# Option 2: official installer (no Homebrew needed)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Verify with `uv --version`.
+
+> Running `guide.sh install` without it fails with `'uv' not found`.
+> If unsure what is missing, run `bash guide.sh doctor` first — it names each gap and the next step.
+
+> Requires [uv](https://docs.astral.sh/uv/), macOS 12+ (Apple Silicon), and Python >= 3.10 (managed by uv).
 > Grant **Microphone** and **Accessibility** permissions when prompted.
 
 ### Usage
