@@ -1,229 +1,272 @@
-# 交接：Thistelles 辅助功能 / 热键问题
+# 交接：Thistelles
 
-写给接手者。**不要相信任何未经命令验证的结论**——这份文档存在的原因，就是前一位（我）在诊断中反复给出过错误归因。
+写给接手者。**不要相信任何未经命令验证的结论**——这份文档存在的原因，是前一任（我）在诊断中反复给出过错误归因，每次都记在「我犯过的错」一节。
 
 ---
 
 ## 一句话现状
 
-`.app` 能装、能启动、签名验证通过，但**热键注册失败**。最后一次实测证据指向「应用进程内 `AXIsProcessTrusted` 返回 False」。
+**代码全部提交，工作区干净，176 tests 全绿。唯一未完成的是热键授权——那一步只能在系统设置里做。**
 
-**但这个结论本身可能已经过期**，因为最后几次诊断互相矛盾（下面「我犯过的错」一节有清单）。
+```bash
+$ git log --oneline -5
+2df1f23 docs: CHANGELOG 记本轮修复，README 补 uv 安装命令，加交接文档
+0a8d113 fix(install): 幂等重建 + 安装链路诊断，热键授权不再被重装废掉
+f89740c feat: ⌥⌫ 按词/字删一段，Tab 逐段接受补全
+5cab4d8 feat: 按前台路由投递，焦点恢复改用 pid
+13165b8 feat: keep dictation and add a slip that reuses what you send   ← 起点
+```
 
 ---
 
-## 仓库与环境
+## 环境
 
 | 项 | 值 |
 |---|---|
 | repo | `~/Self/Thistelles` |
-| 分支 | `main`，**全部改动未提交** |
-| 测试 | 158 passed（`/tmp/tt-venv/bin/python -m unittest discover -s tests`） |
-| venv | `/tmp/tt-venv`（临时创建，装了 numpy；系统 python 是 3.9，**跑不了**这个项目——需要 3.10+） |
+| 分支 | `main` |
+| 测试 | `cd ~/Self/Thistelles && /tmp/tt-venv/bin/python -m unittest discover -s tests` |
+| venv | `/tmp/tt-venv`（临时，装了 numpy） |
 | uv | `/opt/homebrew/bin/uv` |
 | 应用 | `/Applications/Thistelles.app` |
-| 数据 | `~/.voice-input/`（config.json / ledger.json / phases.json / app.log） |
+| 数据 | `~/.voice-input/`（config.json / ledger.json / phrases.json / app.log） |
 
-**注意**：系统 `python3` 是 3.9，源码用了 `str | None` 语法会直接语法错误。必须用 `/tmp/tt-venv/bin/python` 或 uv 环境的 python。
-
----
-
-## 症状
-
-```
-$ grep "hotkey:" ~/.voice-input/app.log | tail -3
-21:34:43 [INFO] hotkey: syncing cmd+shift+' (mode=toggle)
-21:34:43 [ERROR] hotkey: CGEventTapCreate failed — ax_trusted=False bundle=com.thistelles.app listen_only=False mask=0x1c00 listenOnly_probe=ok empty_mask_probe=ok
-21:34:43 [ERROR] hotkey: failed to register (accessibility?) — 系统设置→隐私与安全性→辅助功能 需勾选本应用
-```
-
-系统设置里 **Thistelles.app 的辅助功能开关是开的**（用户截图确认过）。
+**系统 `python3` 是 3.9，跑不了这个项目**——源码用了 `str | None`，会直接语法错误。必须用 `/tmp/tt-venv/bin/python` 或 uv 环境的 python。
 
 ---
 
-## 已确认的事实（每条都有命令可复现）
+## 唯一未完成的事：热键授权
 
-### 1. 签名完整性现在是通过的
+### 症状
 
-```bash
-$ codesign --verify --deep --strict /Applications/Thistelles.app; echo $?
-0
-$ find /Applications/Thistelles.app -name "*.pyc" | wc -l
-0
-$ codesign -dv --verbose=4 /Applications/Thistelles.app 2>&1 | grep ^CDHash=
-CDHash=aa39e0af671a1dd7dcbf922ee3a397bece018493
+```
+$ bash guide.sh doctor
+✅ 已安装 thistelles 0.12.0
+✅ 运行代码与源码一致
+✅ 进程运行中
+✅ 关键依赖完整
+❌ 辅助功能授权指向旧 cdhash（当前 3718c06a6551）—— 开关是开的也不生效
+❌ 热键注册失败（CGEventTapCreate 被拒）
 ```
 
-签名**曾经**被破坏过：应用启动时往 `Contents/lib/python3.10/` 写 109 个 `.pyc`，导致 `a sealed resource is missing or invalid`。
+系统设置里 Thistelles 的辅助功能开关**是开的**，但热键起不来。
 
-已修：安装时把 `Contents/lib` 设为只读（`chmod -R a-w`），Python 写不进去。
+### 原因（已定位到字节）
 
-**为什么 `PYTHONDONTWRITEBYTECODE` / `PYTHONPYCACHEPREFIX` 不管用**：这两个变量由 `LSEnvironment` 注入，但 Python 在**解释器引导阶段**就编译 `encodings` 等模块，那时它们还没生效。实测进程环境里有这两个变量，`sys.dont_write_bytecode=True`，pyc 照样写。
+| | 值 |
+|---|---|
+| TCC 里授权的 cdhash | `e174fbc688f1a5793e0ddbd0904243b80577eec0`（2026-11-30 22:16:30 写入） |
+| 当前二进制的 cdhash | `3718c06a655118c3c1d2832ce6fbe26a3dc5d3c2` |
 
-### 2. 同一个二进制，两种启动方式，AX 信任结果不同
+**系统认为这是两个不同的应用。** 开关显示为开，但 csreq 不匹配。
 
-这是最关键的矛盾点：
+### 为什么现在这只二进制是稳定的
 
-```bash
-$ V="$(uv tool dir)/thistelles"
-$ __CFBundleIdentifier=com.thistelles.app __PYVENV_LAUNCHER__="$V/bin/python3" \
-    VIRTUAL_ENV="$V" /Applications/Thistelles.app/Contents/MacOS/PythonRuntime \
-    -c "from thistelles.hotkeys import _ax_trusted; print(_ax_trusted())"
-True
-```
-
-而从 LaunchServices（`open -n`）启动，应用日志里是 `ax_trusted=False`。
-
-**两者用的是同一个二进制、同一个 bundle id。** 差异只在进程的 TCC 上下文。
-
-**这一条没有得到解释。** 可能是：
-- 从 shell 跑时继承了终端（Warp）的辅助功能授权；
-- 或者 TCC 对 LaunchServices 启动的进程有额外校验（cdhash 精确匹配）。
-
-### 3. `listenOnly_probe=ok` 说明权限在
-
-`CGEventTapCreate` 用 `kCGEventTapOptionListenOnly` 能成功，用 `kCGEventTapOptionDefault` 失败。
-
-这排除了「完全没有辅助功能权限」——listenOnly 也需要授权。所以更像是「有部分权限，但不能主动拦截事件」。
-
-**这条线索前一位没有跟进，建议你从这里查。**
-
-### 4. 用户之前测的不是 `.app`，是 CLI
-
-用户截图里日志显示 `bundle=dev.warp.Warp-Stable`——那是 **Warp 终端**的身份，不是 Thistelles。因为用户直接跑了 `thistelles` 命令，而当时 `.app` 不存在，CLI 自己跑起来了。
-
-已修：`thistelles` 在没有 `.app` 时现在会明确报错退出（`thistelles/cli.py`），除非设 `THISTELLES_FORCE_CLI=1`。
-
----
-
-## 我犯过的错（按时间）
-
-接手者请把这一节当反面教材，避免重走。
-
-| # | 错误结论 | 实际情况 | 怎么纠正的 |
-|---|---|---|---|
-| 1 | 「cdhash 每次重装都变，所以授权失效」 | cdhash 变是因为 `.pyc` 写进了 bundle，不是签名本身 | 发现 `codesign --verify` 失败 |
-| 2 | 「加 `PYTHONPYCACHEPREFIX` 就修好了」 | 引导阶段的 pyc 不受这个变量控制 | 实测 109 个 pyc 照样生成 |
-| 3 | 「签名完整性修好了」 | 当时验证通过，但下次启动又坏 | 因为只读是后加的 |
-| 4 | 「`ax_trusted=True`，所以不是授权问题」 | 那是从 shell 跑的结果，不是 LaunchServices | 两处证据矛盾，未解决 |
-| 5 | 「应用在跑」（多次） | `pgrep -fl` 返回空；`ps aux \| grep -c` 匹配到了 grep 自己 | **必须用 `pgrep -fl "Thistelles"`，不要用 `ps aux \| grep -c`** |
-
-**第 5 条尤其要小心**：前一位多次误报「进程在跑」，导致基于错误前提做诊断。
-
----
-
-## 当前未提交的改动（14 个文件）
+之前 cdhash 每装一次就变，根因有四个（都已修，见下）。现在：
 
 ```bash
-$ git status --short
- M CHANGELOG.md
- M README.en.md
- M README.md
- M guide.sh
- M tests/test_wiring.py
- M thistelles/cli.py
- M thistelles/config.py
- M thistelles/hotkeys.py
- M thistelles/main.py
- M thistelles/palette.py
-?? tests/test_guide.py
-?? tests/test_routing.py
-?? tests/test_tok.py
-?? thistelles/tok.py
+$ echo "N" | bash guide.sh install   # 第 1 次
+==> Building /Applications/Thistelles.app (v0.12.0)
+$ echo "N" | bash guide.sh install   # 第 2 次
+==> Thistelles 无需重建（运行时与版本未变，cdhash 3718c06a 保持不变）
+$ echo "N" | bash guide.sh install   # 第 3 次
+==> 同上，仍是 3718c06a
 ```
 
-按功能分组：
+**只要不改这三样，cdhash 就不会再变：**
+- Python 解释器的字节
+- `packaging/sitecustomize.py`
+- `0.12.0` 这个版本号
 
-| 组 | 文件 | 状态 |
-|---|---|---|
-| **A. 安装链路** | `guide.sh`、`cli.py`、`tests/test_guide.py` | 已修（uv 提示、doctor 自相矛盾、`.app` 缺标准库、pyc 破坏签名、CLI 身份误导） |
-| **B. 投递路由** | `config.py`、`main.py`、`tests/test_routing.py` | 已修（按 bundle id 覆盖 output_mode） |
-| **C. 焦点恢复** | `palette.py` | 已修（pid 优先，bundle 降级） |
-| **D. token 编辑** | `thistelles/tok.py`、`palette.py`、`tests/test_tok.py` | 已做（⌥⌫ 按词删、Tab 逐段接受） |
-
-**测试 158 全绿**，但 GUI 层（`main.py` / `palette.py` / `settings_window.py`）仍是 0% 覆盖。
-
----
-
-## 建议的排查顺序
-
-### 第 1 步：确认当前是不是真的没在跑
-
-```bash
-pgrep -fl "Thistelles"    # 空 = 没跑
-```
-
-**不要用 `ps aux | grep -c`。**
-
-### 第 2 步：复现「两种启动方式的 AX 差异」
-
-```bash
-V="$(uv tool dir)/thistelles"
-# 方式 A：shell 直跑
-__CFBundleIdentifier=com.thistelles.app __PYVENV_LAUNCHER__="$V/bin/python3" \
-  VIRTUAL_ENV="$V" /Applications/Thistelles.app/Contents/MacOS/PythonRuntime \
-  -c "from thistelles.hotkeys import _ax_trusted; print('shell:', _ax_trusted())"
-
-# 方式 B：LaunchServices
-pkill -f Thistelles; sleep 2
-open -n /Applications/Thistelles.app; sleep 8
-grep "ax_trusted" ~/.voice-input/app.log | tail -1
-```
-
-如果 A=True、B=False，这个问题就是 **TCC 上下文差异**，不是代码。
-
-### 第 3 步：查 listenOnly 与 default 的差异
-
-日志里 `listenOnly_probe=ok` 而 default 失败。这两者的区别只在能否**主动拦截并吞掉**事件。
-
-可能方向：
-- 某些 macOS 版本对 ad-hoc 签名应用限制「主动拦截」（需要正式签名）；
-- 或者辅助功能授权只给了「监听」不给「拦截」。
-
-**建议实际验证**：临时把 `_sync_hotkey` 改成 `listen_only=True`，看热键是否能「感知到」但不吞事件。这能区分「完全没有权限」与「权限不足以下沉事件」。
-
-### 第 4 步：如果确认是 TCC 条目问题
-
-让用户做（我们做不了）：
+### 需要 owner 做的（一步）
 
 ```
 系统设置 → 隐私与安全性 → 辅助功能
-1. 选中 Thistelles → 点 − 移除
-2. 点 + → 选 /Applications/Thistelles.app
-3. pkill -f Thistelles; open -n /Applications/Thistelles.app
+1. 选中 Thistelles → 点 − 移除 → 确认列表里已没有它
+2. ⌘Q 完全退出系统设置（不是关窗口）
+3. 重新打开系统设置 → + 添加 /Applications/Thistelles.app → 打开开关
+4. pkill -f Thistelles.app; open -n /Applications/Thistelles.app
 ```
 
-**这一步用户可能已经试过。** 如果试过仍失败，说明不是条目刷新问题，回到第 3 步。
+做完后 `bash guide.sh doctor` 应显示 `✅ 辅助功能已授权（TCC 与运行进程一致）` 与 `✅ 热键已注册`。
+
+**注意：不要在这之后重跑 `install` 的构建路径**（除非改了上面那三样）。重建会换 cdhash，授权又要重来。代码改动只影响 `site-packages`，不需要重建 `.app`。
 
 ---
 
-## 关键代码位置
+## 本轮已修的问题（按根因，不是按症状）
 
-| 位置 | 作用 |
-|---|---|
-| `thistelles/hotkeys.py:104` | `_BaseTap`，`CGEventTapCreate` 在 `start()` |
-| `thistelles/hotkeys.py:112` | `_tap_failure_details()`——失败时会打出 ax_trusted / bundle / 两个 probe 结果 |
-| `thistelles/hotkeys.py` `_ax_trusted()` | 直接调 `AXIsProcessTrustedWithOptions` |
-| `thistelles/main.py:288` | `_sync_hotkey` 在 `threading.Timer` 里跑（延迟 1 秒） |
-| `guide.sh` `cmd_doctor` | 体检，含签名完整性与 cdhash |
-| `guide.sh` `_make_app` | 打包：拷二进制 + stdlib、设只读、签名 |
+### 1. 安装链路：`.app` 每次 install 都重建
+
+```bash
+# 原来是：rm -rf "$APP_BUNDLE"
+```
+
+而 `.app` 里**不含业务代码**（代码在 `site-packages`，包外）。内容本可不重建。
+
+改为幂等：只有运行时/版本/sitecustomize 变了、或签名损坏才重建。强制重建用 `THISTELLES_REBUILD=1`。
+
+### 2. 重建指纹含路径 → 每次都重建
+
+指纹里放了**解析后的解释器路径**。uv 升级 patch 版会多一个目录：
+
+```
+cpython-3.10-macos-aarch64-none   ← 旧
+cpython-3.10.22-macos-aarch64-none ← 新的，uv 自动建的
+```
+
+同一份二进制、路径变了 → 指纹永远对不上 → 每次 install 都重建。
+
+改为对**二进制内容**取 SHA-256。指纹 = `版本|解释器sha256|sitecustomize sha256`（不含路径）。
+
+### 3. 启动写 .pyc → 签名 seal 失效
+
+启动瞬间往 `Contents/lib/python3.10/` 写 **109 个 .pyc** → `codesign --verify` 失败 → TCC 认为被篡改。
+
+`PYTHONDONTWRITEBYTECODE` / `PYTHONPYCACHEPREFIX` **在解释器引导阶段不生效**（这两个变量由 `LSEnvironment` 注入，但 Python 编译 `encodings` 时还没读到它们）。
+
+改为把 `Contents/lib` 设只读。
+
+### 4. `.app` 启动即退出（我引入的回归）
+
+守卫把「已经在 bundle 内」和「没有 .app」混成一个 bool：
+
+```python
+if _forward_to_bundle():   # 已在 bundle 内时返回 False
+    return
+if not 有_app:
+    return 1               # ← .app 自己启动时也走到这里，main() 从不执行
+```
+
+拆成 `_in_bundle()` 独立判断。
+
+### 5. doctor 用子进程查 AX → 误报「已授权」
+
+```bash
+_app_python -c '... accessibility_trusted()'   # 错
+```
+
+那是 doctor 从当前 shell 起的进程，**继承了宿主终端（Orca / Warp）的辅助功能授权**。应用自己没权限时也报 True。
+
+改为只信两个来源：
+- TCC 系统库里这条 entry 的 `csreq` 是否包含当前 cdhash
+- 应用自己写的 `hotkey: ready` 日志
+
+三种结果分开报：`unreadable`（sqlite 失败）/ `absent`（0 行）/ `stale`（csreq 不含当前 hash）。
+
+### 6. `ax_trusted` 只在失败分支写
+
+用它判断当前状态会永远停在 False——热键已经 `ready` 了 doctor 还报失败。
+
+改为以 `hotkey: ready` 为准。空日志时报 `unknown`，**不默认 granted**。
 
 ---
 
-## 不要做的事
+## 本轮新增的功能
+
+### 投递路由（按前台应用）
+
+`config.app_routes` 用 bundle id 精确匹配，查到就覆盖全局 `output_mode`。
+
+```json
+"app_routes": {
+  "com.apple.Terminal": "clipboard",
+  "com.googlecode.iterm2": "clipboard",
+  "com.microsoft.VSCode": "paste"
+}
+```
+
+预置依据是「粘错了会出事」不是「这样更酷」：终端只复制不粘贴（自动执行有风险）、密码框走剪贴板（模拟 Cmd+V 在安全输入框会静默失效）。
+
+`config.route_for()` 不做模糊匹配——把话粘进密码框的代价太大。
+
+### 焦点恢复改用 pid
+
+`_capture_target` 额外记 `front_app_pid()`；`_activate_target` 先按 pid 精确找，pid 死了才降级到 bundle。
+
+旧实现只按 bundle 遍历：同应用多实例会激活错的窗口，失败只 `logger.debug`（用户看到「投递没了」却查不到原因）。现在失败打 `logger.warning`。
+
+### ⌥⌫ 按词/字删，Tab 逐段接受补全
+
+`thistelles/tok.py`：中文按字、英文按词、标识符整段、运算符各自成段。
+
+**没用 BPE 分词器**——中文无空格，BPE 会把一个词切成 1-3 个 token，删一次留半截字；英文会切成 `run`+`ning`，删一半得到 `run`。判据是「删完剩下的是不是一个人会写出来的东西」。
+
+`Tab` 一次接一个词/字（连按逐个接），`Shift+Tab` 一次接完（原行为）。
+
+---
+
+## 我犯过的错（反面教材）
+
+| # | 错误结论 | 实际情况 | 怎么发现的 |
+|---|---|---|---|
+| 1 | 「cdhash 每次重装都变，所以授权失效」 | 变的是因为 `.pyc` 写进 bundle 破坏签名 | `codesign --verify` 失败 |
+| 2 | 「加 `PYTHONPYCACHEPREFIX` 就修好了」 | 引导阶段不生效，109 个 pyc 照样生成 | 实测 |
+| 3 | 「签名完整性修好了」 | 当时通过，下次启动又坏 | 只读是后加的 |
+| 4 | 「`ax_trusted=True` 不是授权问题」 | 那是 shell 跑的结果，LaunchServices 是 False | grok 指出父进程授权被继承 |
+| 5 | **「应用在跑」**（多次） | `pgrep -fl` 返回空；`ps aux \| grep -c` 匹配到 grep 自己 | 实测 |
+| 6 | 「`listenOnly_probe=ok` 说明有权限」 | listenOnly 建端口不需要辅助功能权限 | grok 指出 |
+| 7 | 「指纹加 guide.sh 更严谨」 | 那会让每次改脚本都换 cdhash，比原 bug 更糟 | 自己意识到 |
+| 8 | 「`.app` 里的代码会随源码变」 | 代码在 site-packages，`.app` 里 0 个 .py | 实测 |
+
+**第 5 条尤其要小心**：多次误报「进程在跑」，导致基于错误前提做诊断。
+
+---
+
+## 排查建议（如果授权后还有问题）
+
+### 第 1 步：确认当前状态
+
+```bash
+pgrep -fl "Thistelles"                      # 空 = 没跑，别用 ps aux | grep -c
+codesign -dv --verbose=4 /Applications/Thistelles.app 2>&1 | grep ^CDHash=
+sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
+  "select hex(csreq) from access where service='kTCCServiceAccessibility' and client='com.thistelles.app'"
+```
+
+系统库 `TCC.db` 同机用户可读，**不需要 sudo**。用户库那份只有 AppleEvents。
+
+### 第 2 步：如果 `hotkey: ready` 但热键不响应
+
+那才是真正需要查代码的情况。可能方向：
+- `CGEventTapCreate` 的选项（`kCGEventTapOptionDefault` 需要主动拦截权限）
+- runloop 线程
+
+**此时的诊断入口**：`thistelles/hotkeys.py::_tap_failure_details()`，失败时会打出 `ax_trusted` / `bundle` / 两个 probe 结果。
+
+### 不要做的事
 
 | 不要 | 原因 |
 |---|---|
-| 不要用 `PYTHONPYCACHEPREFIX` / `PYTHONDONTWRITEBYTECODE` 解决 pyc 问题 | 引导阶段不生效，实测过 |
-| 不要相信「进程在跑」的 `ps aux \| grep -c` | 会匹配到 grep 自己 |
-| 不要在系统 python 3.9 下跑测试 | 语法都过不了 |
-| 不要为了让测试绿而改测试 | 前一位有过这个倾向，repo 里的 `test_wiring.py` 是很好的守卫样例 |
-| 不要直接提交这 14 个文件 | 里面的 A–D 四组改动与热键问题**无关**，热键问题没解决前提交会把两件事混在一个 commit 里 |
+| 用 `PYTHONPYCACHEPREFIX` 解决 pyc 问题 | 引导阶段不生效，实测过 |
+| 用 `ps aux \| grep -c` 判断进程 | 会匹配到 grep 自己 |
+| 在系统 python 3.9 下跑测试 | 语法都过不了 |
+| 无条件 `rm -rf` 重建 `.app` | 必换 cdhash，授权必失效 |
+| 把 `guide.sh` 算进重建指纹 | 每次改脚本都换 cdhash |
+| 为了让测试绿而改测试 | `tests/test_wiring.py` 是很好的守卫样例 |
+
+---
+
+## 测试现状
+
+```
+$ cd ~/Self/Thistelles && /tmp/tt-venv/bin/python -m unittest discover -s tests
+Ran 176 tests
+OK
+```
+
+新增：`tests/test_guide.py`（30 条）、`tests/test_routing.py`（12 条）、`tests/test_tok.py`（16 条）。
+
+其中值得注意的几条**用 AST 而不是字符串匹配**，因为字符串断言抓不住短路：
+
+- `test_pid_branch_is_not_short_circuited`：`if False and pid:` 这类必须被抓到
+- `test_tab_actually_advances_one_unit`：把 `full[:cut]` 改成 `full` 必须红
+- `test_same_binary_different_path_yields_same_stamp`：真跑指纹公式
+
+**GUI 层仍然是 0% 覆盖**（`main.py` / `palette.py` / `settings_window.py`），这是原始设计就接受的取舍，但 0.12.0 那 15 个 bug 全在这层。
 
 ---
 
 ## 一句话给你
 
-**A–D 四组改动是好的、有测试的、可以单独提交。热键问题独立于它们，且原因未定。**
-
-前一位在热键问题上花了太多轮次在错误归因上（见「我犯过的错」）。建议你**先用第 2 步的两个命令确认矛盾是否还在**，再决定往哪查——不要接着前一位的结论往下推。
+**代码做完了，热键只差一次系统设置里的授权。** 授权后如果还有问题，从「第 2 步」开始查，不要接着我的结论往下推。
