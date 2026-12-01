@@ -17,15 +17,49 @@ MODEL_CACHES=(
 
 _uv()      { command -v uv &>/dev/null; }
 _python()  { uv python find &>/dev/null; }
-_ensure_uv(){ _uv || { echo "Error: 'uv' not found. Install: https://docs.astral.sh/uv/#installation"; exit 1; }; }
-_ensure_py(){ _python || { echo "Error: Python 3.10+ not found."; exit 1; }; }
+_ensure_uv(){
+    _uv && return 0
+    cat >&2 <<'EOF'
+Error: 'uv' not found —— 本项目的构建与安装都用它，且它自带 Python 管理。
+
+  brew install uv
+  # 或（无需 Homebrew）
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+
+装完确认：uv --version
+文档：https://docs.astral.sh/uv/
+EOF
+    exit 1
+}
+_ensure_py(){
+    _python && return 0
+    cat >&2 <<'EOF'
+Error: uv 找不到 Python 3.10+（pyproject 要求 >=3.10）。
+
+  uv python install 3.12
+
+装完重跑本命令即可；uv 会自动选用已装的版本。
+EOF
+    exit 1
+}
 
 _tpython() {
-    # 通过已安装的 venv python 查询应用状态；未安装时静默失败
+    # 通过已安装的 venv python 查询「代码/依赖」状态；未安装时静默失败。
+    # 注意：**不要用它查辅助功能授权**——它的 TCC 身份是 venv 里那个 python
+    # （Identifier=-），与实际运行的 .app 内 PythonRuntime（com.thistelles.app）
+    # 是两个不同身份，会报出「已授权」而热键仍然起不来。查授权用 _app_python。
     command -v uv &>/dev/null || return 1
     local p; p="$(uv tool dir)/thistelles/bin/python3" || return 1
     [[ -x "$p" ]] || return 1
     "$p" "$@"
+}
+
+_app_python() {
+    # 用 .app 内的解释器执行——它才是系统实际授权的那个可执行文件。
+    local p="$APP_BUNDLE/Contents/MacOS/PythonRuntime"
+    [[ -x "$p" ]] || return 1
+    local venv; venv="$(uv tool dir)/thistelles" 2>/dev/null || return 1
+    __PYVENV_LAUNCHER__="$venv/bin/python3" VIRTUAL_ENV="$venv" "$p" "$@"
 }
 
 # 引擎感知的模型缓存判定：单一真相源在 transcriber 内部
@@ -92,6 +126,50 @@ _make_app() {
     local ver; ver=$(thistelles --version 2>/dev/null | awk '{print $2}'); [[ -n "$ver" ]] || ver="0.0.0"
     local venv_root; venv_root="$(dirname "$(dirname "$pybin")")"
 
+    # ── 幂等重建 ────────────────────────────────────────────────────────
+    # 绝不无条件 rm -rf。ad-hoc 签名的 cdhash 覆盖整个 bundle：重建 →
+    # 新 cdhash → 系统设置里那条辅助功能授权立刻失效。用户「移除再添加」
+    # 多少次都没用，因为下次 install 又把它废掉。
+    #
+    # 而 .app 里**不含业务代码**（代码在 site-packages，包外）：
+    # 只有 Python 运行时 + 图标 + 一个静态 sitecustomize。
+    # 所以只有当「运行时换了」或「bundle 不存在」时才需要重建；
+    # 代码更新只换 site-packages，bundle 保持字节不变，cdhash 因此稳定。
+    local stamp_file="$APP_BUNDLE/Contents/Resources/.build-stamp"
+    local py_src; py_src="$(_resolve_path "$pybin")"
+    # 指纹必须覆盖「会进 bundle 的每一个输入」，但**不能含路径**。
+    #
+    # 踩过两次：
+    #   1) 只含「运行时路径 + 版本」时，改 sitecustomize.py 会跳过重建，用户拿到旧 bundle；
+    #   2) 用解析后的解释器**路径**做指纹时，uv 升级 patch 版会多出一个目录
+    #      （cpython-3.10-macos-... → cpython-3.10.22-macos-...），同一份二进制
+    #      路径却变了 → 指纹永远对不上 → **每次 install 都重建 → cdhash 每次变
+    #      → 辅助功能授权每次失效**。这才是「授权完又失效」的最后一块。
+    #
+    # 所以改成对**二进制内容**取哈希：同一份解释器、不同目录，指纹相同。
+    # 打包逻辑本身若变了（改 plist 等），用 THISTELLES_REBUILD=1 显式重建，
+    # 不把 guide.sh 算进指纹——那会让每次改脚本都换 cdhash。
+    local want_stamp
+    want_stamp="$(
+        {
+            printf '%s|' "$ver"
+            shasum -a 256 "$py_src" 2>/dev/null | awk '{print $1}'
+            shasum -a 256 packaging/sitecustomize.py 2>/dev/null | awk '{print $1}'
+        } | tr '\n' '|'
+    )"
+
+    if [[ "${THISTELLES_REBUILD:-0}" == "1" ]]; then
+        echo "==> THISTELLES_REBUILD=1 → 强制重建"
+    elif [[ -d "$APP_BUNDLE" && -f "$stamp_file" ]] && [[ "$(cat "$stamp_file" 2>/dev/null)" == "$want_stamp" ]]; then
+        local same_hash; same_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}')"
+        if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
+            echo "==> $APP 无需重建（运行时与版本未变，cdhash ${same_hash:0:12} 保持不变）"
+            echo "    代码更新已通过 site-packages 生效；辅助功能授权仍然有效。"
+            return 0
+        fi
+        echo "==> $APP 签名已损坏，重建"
+    fi
+
     echo "==> Building $APP_BUNDLE (v$ver)"
     rm -rf "$APP_BUNDLE"
     mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
@@ -103,6 +181,31 @@ _make_app() {
     local real_py; real_py="$(_resolve_path "$pybin")"
     cp -f "$real_py" "$APP_BUNDLE/Contents/MacOS/PythonRuntime"
     chmod +x "$APP_BUNDLE/Contents/MacOS/PythonRuntime"
+
+    # 标准库必须一起拷：uv 的 standalone CPython 靠 **相对 sys.executable** 定位
+    # lib/python3.x/，只拷二进制会让它在 init_fs_encoding 阶段就崩：
+    #   Fatal Python error: init_fs_encoding: failed to get the Python codec
+    #   ModuleNotFoundError: No module named 'encodings'
+    # 这时 __PYVENV_LAUNCHER__ 还没被读到（它在解释器初始化之后才生效），所以
+    # 光加那个变量救不了。解法是把运行时拷全，让相对路径重新成立。
+    local py_home
+    py_home="$(cd "$(dirname "$real_py")/.." && pwd)"
+    local py_lib=""
+    # 逐个人工找，不用 ls|head（set -e 下管道提前关闭会让整个命令替换失败）
+    local cand
+    for cand in "$py_home"/lib/python3.*; do
+        [[ -d "$cand/encodings" ]] || continue
+        py_lib="lib/$(basename "$cand")"
+        break
+    done
+    if [[ -z "$py_lib" ]]; then
+        echo "Error: 找不到标准库（$py_home/lib/python3.x/encodings），无法生成可用的 .app" >&2
+        exit 1
+    fi
+    mkdir -p "$APP_BUNDLE/Contents/lib"
+    # -R 保留符号链接（uv 的运行时里可能有指向同目录的软链，全解引用会翻倍）
+    cp -R "$py_home/$py_lib" "$APP_BUNDLE/Contents/lib/"
+    echo "==> Bundled stdlib: $py_lib ($(du -sh "$APP_BUNDLE/Contents/$py_lib" | cut -f1))"
 
     # 携带其私有动态库（约定 @executable_path/../lib/libpython*.dylib）
     mkdir -p "$APP_BUNDLE/Contents/lib"
@@ -208,6 +311,8 @@ PYGEN
         <key>__PYVENV_LAUNCHER__</key><string>$pybin</string>
         <key>VIRTUAL_ENV</key><string>$venv_root</string>
         <key>PYTHONPATH</key><string>$APP_BUNDLE/Contents/Resources</string>
+        <key>PYTHONDONTWRITEBYTECODE</key><string>1</string>
+        <key>PYTHONPYCACHEPREFIX</key><string>$HOME/Library/Caches/Thistelles/pycache</string>
     </dict>
     <key>NSMicrophoneUsageDescription</key><string>语音输入需要使用麦克风录音并在本地转写。</string>
 </dict>
@@ -217,6 +322,26 @@ PLIST
     # 主程序必须是监听快捷键的那个 Mach-O。外壳脚本的签名和进程对不上，
     # 系统设置里勾着辅助功能，热键仍然创建失败。
     cp -f packaging/sitecustomize.py "$APP_BUNDLE/Contents/Resources/sitecustomize.py"
+
+    # 清掉随包 pycache：Python 启动时会往 Resources/ 写 .pyc（含源码 mtime 头），
+    # 那是 **每次重装 cdhash 都会变** 的真正原因——cdhash 覆盖 bundle 内所有文件，
+    # 而 .pyc 的内容随生成时刻变。签名前清一次 + 运行时禁写（见 plist），
+    # cdhash 才稳定，辅助功能授权才不会每次重装都失效。
+    # 删掉 pycache 再签名。
+    #
+    # 光靠 PYTHONDONTWRITEBYTECODE / PYTHONPYCACHEPREFIX 不够：那两个环境变量由
+    # LaunchServices 注入，但 Python **在解释器引导阶段**就会编译 encodings 等模块，
+    # 那时还没轮到它们生效。实测：启动瞬间往 bundle 内写 109 个 .pyc，
+    # 签名 seal 立即失效 → TCC 认为应用被篡改 → 辅助功能被拒 → 热键永远起不来。
+    #
+    # 真正可靠的解法是把 stdlib 设为只读：写不进去，pyc 自然不会出现。
+    find "$APP_BUNDLE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+
+    # 记录重建指纹（必须在签名**之前**写，否则会破坏 seal）
+    printf '%s' "$want_stamp" > "$stamp_file"
+
+    # stdlib 只读（见上：这是让 cdhash 稳定的关键，不是洁癖）
+    chmod -R a-w "$APP_BUNDLE/Contents/lib" 2>/dev/null || true
 
     # ── ad-hoc 深签名：赋予 bundle 稳定代码身份 ──
     # 未签名的 bundle 在新版 macOS 上无法被 TCC 稳定归属（授权弹窗显示
@@ -462,13 +587,57 @@ _stamp_pkg() {  # $1 = thistelles 包目录 → 核心模块内容指纹
     done | shasum | cut -c1-8
 }
 
+# 判断辅助功能授权状态。抽成函数是为了能真测——文本断言查不出 sqlite 分支。
+# 用法: _ax_state <cdhash> <tcc_db> <app_log> → unreadable/absent/stale/granted/True/False/unknown
+_ax_state() {
+    local cur_hash="$1" tcc_db="$2" log="$3"
+    local out err
+    out="$(sqlite3 "$tcc_db" \
+        "select hex(csreq) from access where service='kTCCServiceAccessibility' and client='com.thistelles.app'" 2>/tmp/tt_ax_err)"
+    err="$(cat /tmp/tt_ax_err 2>/dev/null)"; rm -f /tmp/tt_ax_err
+    if [[ -n "$err" ]]; then
+        echo "unreadable"; return
+    fi
+    if [[ -z "$out" ]]; then
+        echo "absent"; return
+    fi
+    if ! printf '%s' "$out" | tr 'A-F' 'a-f' | grep -qi "${cur_hash:0:16}"; then
+        echo "stale"; return
+    fi
+    # TCC 条目对得上。ax_trusted 只在失败分支写，不能用「最后一条」判断当前状态；
+    # 以 hotkey 是否 ready 为准（ready 意味着 tap 真的建起来了）。
+    if grep -E "hotkey: (ready|failed)" "$log" 2>/dev/null | tail -1 | grep -q "ready"; then
+        echo "granted"; return
+    fi
+    local log_ax
+    log_ax="$(grep -o 'ax_trusted=[A-Za-z]*' "$log" 2>/dev/null | tail -1 | cut -d= -f2)"
+    # 没有 ready、也没有 ax_trusted 记录 → **状态未知**，不能当成已授权。
+    # 早先这里默认 granted 是乐观假设：空日志（应用没起过）会被报成「已授权」，
+    # 而实际上什么都没验证过。
+    echo "${log_ax:-unknown}"
+}
+
 cmd_doctor() {
     local fail=0 warn=0
-    local inst_site
-    inst_site="$("$(uv tool dir)/thistelles/bin/python3" \
-        -c "import sysconfig, os; print(os.path.join(sysconfig.get_paths()['purelib'], 'thistelles'))" 2>/dev/null)"
+    local inst_site=""
 
     echo "== Thistelles 体检 =="
+
+    # doctor 的职责是「诊断」而不是「中断」：uv 缺失时应该说清楚缺什么，
+    # 而不是让 bash 在下面裸报 `uv: command not found`（那行错误和体检结论混在一起，
+    # 用户会以为应用坏了）。所以这里只记一条 ❌，不 exit。
+    if ! _uv; then
+        echo "❌ 未找到 uv —— 安装：https://docs.astral.sh/uv/#installation"
+        echo "   macOS: brew install uv"
+        fail=1
+    elif ! _python; then
+        echo "❌ uv 找不到 Python 3.10+（pyproject 要求 >=3.10）"
+        echo "   uv python install 3.12"
+        fail=1
+    else
+        inst_site="$("$(uv tool dir)/thistelles/bin/python3" \
+            -c "import sysconfig, os; print(os.path.join(sysconfig.get_paths()['purelib'], 'thistelles'))" 2>/dev/null)"
+    fi
     local n_proc=""  # 应用进程在 open 后需 1-2 秒完成 exec 链，稍候再查
 
     # 1) 安装与版本漂移
@@ -478,13 +647,20 @@ cmd_doctor() {
     else
         echo "❌ 未安装 —— bash guide.sh install"; fail=1
     fi
-    local s_src s_inst
-    s_src="$(_stamp_pkg "$PWD/thistelles")"
-    s_inst="$(_stamp_pkg "$inst_site" 2>/dev/null || echo '?')"
-    if [[ "$s_src" == "$s_inst" ]]; then
-        echo "✅ 运行代码与源码一致 ($s_inst)"
+    # 没装就没有「已装版本」可比。空 $inst_site 会让 _stamp_pkg 读到 /main.py 之类的
+    # 不存在路径，shasum 收到空输入，吐出空串的 SHA1 前缀 da39a3ee ——
+    # 那看起来像一个真实版本号，其实是无意义的。所以未安装时直接跳过这条。
+    if [[ -z "$inst_site" ]]; then
+        echo "⚠️  跳过版本对比 —— 未安装（先 bash guide.sh install）"
     else
-        echo "❌ 源码有改动未重装（安装=${s_inst} 源码=${s_src}）—— bash guide.sh install"; fail=1
+        local s_src s_inst
+        s_src="$(_stamp_pkg "$PWD/thistelles")"
+        s_inst="$(_stamp_pkg "$inst_site")"
+        if [[ "$s_src" == "$s_inst" ]]; then
+            echo "✅ 运行代码与源码一致 ($s_inst)"
+        else
+            echo "❌ 源码有改动未重装（安装=${s_inst:-?} 源码=${s_src}）—— bash guide.sh install"; fail=1
+        fi
     fi
 
     # 2) 进程与单实例
@@ -508,32 +684,85 @@ cmd_doctor() {
     for m in ApplicationServices Quartz rumps pyaudio; do
         _tpython -c "import $m" 2>/dev/null || dep_missing="$dep_missing $m"
     done
-    if [[ -z "$dep_missing" ]]; then
+    if [[ -z "$ver" ]]; then
+        # 未安装时 _tpython 必然失败，逐个 import 只会把「没装」伪装成「缺依赖」，
+        # 把用户引向错误的下一步。
+        echo "⚠️  跳过依赖检查 —— 未安装"
+    elif [[ -z "$dep_missing" ]]; then
         echo "✅ 关键依赖完整"
     else
         echo "❌ 缺依赖:$dep_missing —— bash guide.sh install 重装"; fail=1
     fi
 
     # 4) 辅助功能授权（热键与插入的生命线）
-    local ax; ax="$(_tpython -c 'from thistelles import inserter as i; print("True" if i.accessibility_trusted(prompt=False) else "False")' 2>/dev/null)"
-    if [[ "$ax" == "True" ]]; then
-        echo "✅ 辅助功能已授权"
+    #
+    # 绝不能在这里用 `_app_python`/`_tpython` 起子进程去查——那是 doctor 从
+    # 当前 shell 起的进程，会**继承宿主终端（Orca / Warp）的辅助功能授权**，
+    # 于是在「应用自己明明没权限」时也报 True。拿父进程的权限冒充应用进程的
+    # 权限，是这个脚本里最容易犯、也最难自查的错。
+    #
+    # 唯一可信的两个来源：
+    #   a) TCC 数据库里这条 entry 的 csreq 是否包含当前 cdhash；
+    #   b) 应用自己写的日志（ax_trusted=...）。
+    local cur_hash; cur_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' 2>/dev/null)"
+    local ax="unknown"
+    if [[ -z "$ver" || ! -d "$APP_BUNDLE" ]]; then
+        ax="skip"
     else
-        echo "❌ 辅助功能未授权 —— 系统设置→隐私与安全性→辅助功能 勾选 Thistelles"; fail=1
+        ax="$(_ax_state "$cur_hash" "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/.voice-input/app.log")"
     fi
+    case "$ax" in
+        skip)      echo "⚠️  跳过授权检查 —— 未安装" ;;
+        unreadable) echo "⚠️  读不了 TCC 系统库，无法确认授权状态" ;;
+        absent)    echo "❌ TCC 里没有 Thistelles 的辅助功能条目 —— 系统设置里添加一次"; fail=1 ;;
+        stale)     echo "❌ 辅助功能授权指向旧 cdhash（当前 ${cur_hash:0:12}）—— 开关是开的也不生效"; fail=1 ;;
+        True)      echo "✅ 辅助功能已授权（TCC 与运行进程一致）" ;;
+        False)     echo "❌ 辅助功能未生效：TCC 条目对得上，但应用进程内 AX=False"; fail=1 ;;
+        granted)   echo "✅ 辅助功能已授权（TCC 条目包含当前 cdhash）" ;;
+        *)         echo "⚠️  授权状态未知（TCC 对得上，但应用还没写过 ax_trusted 日志）" ;;
+    esac
 
     # 5) 热键注册状态（取最近日志判定）
-    local hk_line; hk_line="$(grep "hotkey:" ~/.voice-input/app.log 2>/dev/null | tail -3 | grep -E "ready|updated|failed" | tail -1)"
+    local hk_line=""; hk_line="$(grep "hotkey:" ~/.voice-input/app.log 2>/dev/null | tail -5 | grep -E "ready|updated|failed" | tail -1 || true)"
     if [[ "$hk_line" == *"ready"* || "$hk_line" == *"updated"* ]]; then
         echo "✅ 热键已注册：${hk_line#*[INFO] }"
     elif [[ "$hk_line" == *"failed"* ]]; then
-        echo "❌ 热键注册失败（见上一条辅助功能检查；授权后 8 秒内自动重试）"; fail=1
+        # AXIsProcessTrusted 与 CGEventTapCreate 会不一致，这是 ad-hoc 签名的已知形态：
+        # 每次重装 cdhash 都变，系统设置里那条旧授权对应的已不是这个二进制，
+        # 但 AXIsProcessTrusted 只看 client 名、仍可能返回 True。
+        # 所以这两条不能分开报（会自相矛盾），要合成一句给可执行的下一步。
+        echo "❌ 热键注册失败（CGEventTapCreate 被拒）"
+        # 不要在这里用 `_app_python` 再探一次 AX —— 那是 doctor 从 shell 起的子进程，
+        # 会**继承终端（Orca/Warp）的辅助功能授权**，报出 True 而应用日志是 False。
+        # 拿父进程的权限冒充应用进程的权限，是这里最容易犯的错。只信应用自己写的日志。
+        local cur_hash; cur_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}')"
+        # ax_trusted 只在失败分支写，所以这里它必然是 False —— 只用来解释原因，
+        # 不用来判断「当前是否已恢复」。恢复与否看 hotkey 是否 ready（上一段已判）。
+        local app_ax=""
+        app_ax="$(grep -o 'ax_trusted=[A-Za-z]*' ~/.voice-input/app.log 2>/dev/null | tail -1 | cut -d= -f2)"
+        case "$app_ax" in
+            False)
+                echo "   应用进程内 AX 信任=False（应用日志，当前 cdhash ${cur_hash:0:12}）。"
+                echo "   系统设置里那条授权对应的不是这个二进制 —— 移除再添加即可刷新："
+                echo "     系统设置 → 隐私与安全性 → 辅助功能 → 选中 Thistelles → 点 − → 点 + 重新添加"
+                echo "     然后：pkill -f Thistelles.app; open -n /Applications/Thistelles.app"
+                ;;
+            True)
+                echo "   应用进程内 AX 信任=True，但主动 tap 建不起来 —— 不是授权问题。"
+                echo "   下一步查 CGEventTapCreate 的选项/线程，而不是系统设置。"
+                ;;
+            *)
+                echo "   应用日志里没有 ax_trusted 记录（应用可能没起来，或版本旧）。"
+                echo "   先启动一次：open -n /Applications/Thistelles.app，再跑 bash guide.sh doctor。"
+                ;;
+        esac
+        fail=1
     else
         echo "⚠️  热键状态未知（日志不足）"; warn=$((warn+1))
     fi
 
     # 6) 麦克风权限
-    local mic; mic="$(_tpython -c '
+    local mic=""; mic="$(_tpython -c '
 from AVFoundation import AVMediaTypeAudio, AVCaptureDevice
 s = int(AVCaptureDevice.authorizationStatusForMediaType_(AVMediaTypeAudio))
 print({0:"not_determined",1:"granted",2:"denied",3:"restricted"}.get(s,"unknown"))
@@ -544,7 +773,24 @@ print({0:"not_determined",1:"granted",2:"denied",3:"restricted"}.get(s,"unknown"
         *)         echo "⚠️  麦克风权限=${mic}（依赖或状态异常，不影响已授权用户）"; warn=$((warn+1)) ;;
     esac
 
-    # 7) bundle 身份与图标声明
+    # 7) 签名完整性与 cdhash —— 这是「授权开关是开的但热键没反应」的根因所在。
+    #    两件事必须同时成立：bundle 签名没被破坏、TCC 里那条 entry 的 csreq 匹配当前 cdhash。
+    #    前者能查；后者只能靠「移除再添加」刷新，所以这里至少要把当前 cdhash 打出来，
+    #    让用户下次排查时能对上系统设置里那条记录。
+    if [[ -d "$APP_BUNDLE" ]]; then
+        local cdhash; cdhash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}')"
+        if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
+            echo "✅ 签名完整 (cdhash ${cdhash:0:12})"
+        else
+            # 最常见原因：运行时往 bundle 里写了东西（.pyc / 缓存），seal 因此失效。
+            # 另一种：bundle 被手工改过。两种都靠重装解决（幂等重建会跳过未变的 bundle）。
+            echo "❌ bundle 签名已被破坏 —— seal 覆盖的文件在签名后被改动"
+            echo "   常见来源：bundle 内生成的 .pyc。重建：bash guide.sh install"
+            fail=1
+        fi
+    fi
+
+    # 7b) bundle 身份与图标声明
     if [[ -d "$APP_BUNDLE" ]]; then
         local ident; ident="$(codesign -dv "$APP_BUNDLE" 2>&1 | awk '/^Identifier=/ {sub(/^Identifier=/,""); print}')"
         if [[ "$ident" == "com.thistelles.app" ]]; then
@@ -564,6 +810,30 @@ print({0:"not_determined",1:"granted",2:"denied",3:"restricted"}.get(s,"unknown"
     echo ""
     if ((fail)); then
         echo "结论：$fail 项需处理 ❌${warn:+，$warn 项提醒 ⚠️}"
+        # 给出「先做哪一步」。缺 uv 时下面所有 ❌ 都是它的下游，
+        # 让用户从 install 开始会白跑一次。
+        if ! _uv; then
+            echo ""
+            echo "下一步（按顺序）："
+            echo "  1. brew install uv        # 或 curl -LsSf https://astral.sh/uv/install.sh | sh"
+            echo "  2. bash guide.sh install"
+        elif [[ "$ax" == "stale" || "$ax" == "absent" || "$ax" == "False" ]]; then
+            # 重装治不了授权——它只会在 bundle 需要重建时换 cdhash，
+            # 让授权再失配一次。唯一有效动作是在系统设置里移除再添加。
+            echo ""
+            echo "下一步（只有系统设置里能做）："
+            echo "  1. 系统设置 → 隐私与安全性 → 辅助功能"
+            echo "  2. 选中 Thistelles → 点 − 移除 → 确认列表里已没有它"
+            echo "  3. ⌘Q 完全退出系统设置（不是关窗口）"
+            echo "  4. 重新打开系统设置 → + 添加 /Applications/Thistelles.app → 打开开关"
+            echo "  5. pkill -f Thistelles.app; open -n /Applications/Thistelles.app"
+            echo ""
+            echo "  注意：install 不会修授权。bundle 只在运行时/版本变化时才重建，"
+            echo "  所以这次授权之后，后续 install 不会再让它失效。"
+        else
+            echo ""
+            echo "下一步：bash guide.sh install"
+        fi
         return 1
     fi
     echo "结论：核心链路健康 ✓${warn:+（$warn 项提醒）}"

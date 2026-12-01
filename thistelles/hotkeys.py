@@ -98,6 +98,56 @@ def combo_matches(flags: int, keycode: int, mods: set[str], vk: int) -> bool:
     return (active & required) == required and (active & ~required) == 0
 
 
+def _ax_trusted() -> bool:
+    try:
+        from ApplicationServices import (
+            AXIsProcessTrustedWithOptions,
+            kAXTrustedCheckOptionPrompt,
+        )
+
+        return bool(AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: False}))
+    except Exception:
+        return False
+
+
+def _tap_failure_details(listen_only: bool, mask: int, callback) -> str:
+    """把「建不起来」拆成可以判断的几项，而不是一句 (accessibility?)。
+
+    排查顺序按可能性：
+    1. 当前 tap 选项建不起来 → 权限或选项问题；
+    2. 同 mask 的 listenOnly 能建 → 说明权限在、是不能主动拦截；
+    3. 空 mask 能建 → 说明是事件类型组合的问题。
+    """
+    import os
+
+    parts = [
+        f"ax_trusted={_ax_trusted()}",
+        f"bundle={os.environ.get('__CFBundleIdentifier', '<none>')}",
+        f"listen_only={listen_only}",
+        f"mask=0x{mask:x}",
+    ]
+    try:
+        alt = kCGEventTapOptionListenOnly
+        probe = CGEventTapCreate(
+            kCGSessionEventTap, kCGHeadInsertEventTap, alt, mask, callback, None
+        )
+        parts.append(f"listenOnly_probe={'ok' if probe else 'none'}")
+        if probe:
+            CFMachPortInvalidate(probe)
+    except Exception as exc:
+        parts.append(f"listenOnly_probe=error({exc})")
+    try:
+        probe0 = CGEventTapCreate(
+            kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, 0, callback, None
+        )
+        parts.append(f"empty_mask_probe={'ok' if probe0 else 'none'}")
+        if probe0:
+            CFMachPortInvalidate(probe0)
+    except Exception as exc:
+        parts.append(f"empty_mask_probe=error({exc})")
+    return " ".join(parts)
+
+
 class _BaseTap:
     """CGEventTap + 独立 CFRunLoop 线程的公共骨架。"""
 
@@ -123,7 +173,10 @@ class _BaseTap:
             None,
         )
         if port is None:
-            logger.error("hotkey: CGEventTapCreate failed (accessibility?)")
+            # 失败时把判定依据全打出来。只写「(accessibility?)」等于让用户
+            # 去猜——授权开关明明是开的也会看到这句，反而误导。
+            details = _tap_failure_details(self._listen_only, _EVENT_MASK, self._on_event)
+            logger.error("hotkey: CGEventTapCreate failed — %s", details)
             return False
         self._port = port
         self._source = CFMachPortCreateRunLoopSource(None, port, 0)
