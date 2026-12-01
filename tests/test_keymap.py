@@ -70,6 +70,64 @@ class BaseCharFromVkTest(unittest.TestCase):
             self.assertIn(ch, set(km.VK_TO_CHAR.values()), ch)
 
 
+class ReturnKeyActionTest(unittest.TestCase):
+    """回车该做什么：短按只 arm，长按才送。六种结果都锁住。"""
+
+    def act(self, **over):
+        args = dict(shift=False, cmd=False, marked=False, has_pick=False, repeat=False)
+        args.update(over)
+        return km.return_key_action(**args)
+
+    def test_plain_return_arms_not_sends(self):
+        # 普通回车不再立刻送：先架起计时
+        self.assertEqual(self.act(), "arm")
+
+    def test_shift_return_newline(self):
+        self.assertEqual(self.act(shift=True), "newline")
+
+    def test_cmd_return_sends(self):
+        self.assertEqual(self.act(cmd=True), "send")
+
+    def test_marked_text_is_ime(self):
+        # 中文输入法未上屏的字母，回车先交给输入法确认
+        self.assertEqual(self.act(marked=True), "ime")
+
+    def test_repeat_ignored(self):
+        # 按住连发不重复计时，也不连发多次送出
+        self.assertEqual(self.act(repeat=True), "ignore")
+
+    def test_pick_accepts_row(self):
+        self.assertEqual(self.act(has_pick=True), "pick")
+
+    def test_order_shift_before_cmd_and_ime(self):
+        # shift 且无 cmd 一律换行，哪怕同时有未上屏文本或候选
+        self.assertEqual(self.act(shift=True, marked=True), "newline")
+        self.assertEqual(self.act(shift=True, has_pick=True), "newline")
+        # ⌘ 压过 shift / ime / pick / repeat
+        self.assertEqual(self.act(shift=True, cmd=True), "send")
+        self.assertEqual(self.act(cmd=True, marked=True), "send")
+        self.assertEqual(self.act(cmd=True, has_pick=True), "send")
+        self.assertEqual(self.act(cmd=True, repeat=True), "send")
+
+    def test_order_ime_before_repeat_and_pick(self):
+        self.assertEqual(self.act(marked=True, repeat=True), "ime")
+        self.assertEqual(self.act(marked=True, has_pick=True), "ime")
+
+    def test_order_repeat_before_pick(self):
+        self.assertEqual(self.act(repeat=True, has_pick=True), "ignore")
+
+    def test_never_sends_on_short_tap(self):
+        # 除 ⌘ 回车外，任何组合都不该立刻送出
+        for kw in (
+            {},
+            {"shift": True},
+            {"marked": True},
+            {"repeat": True},
+            {"has_pick": True},
+        ):
+            self.assertNotEqual(self.act(**kw), "send", kw)
+
+
 class EditActionTest(unittest.TestCase):
     def test_cmd_letters(self):
         self.assertEqual(km.edit_action(km.vk_for_char("a")), "selectAll")

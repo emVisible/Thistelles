@@ -39,7 +39,20 @@ from Quartz import CGColorCreateGenericRGB
 
 from . import config as cfg
 from . import pipe, tok, waveform
-from .keymap import FLAG_ALT, FLAG_CMD, FLAG_CTRL, FLAG_SHIFT, edit_action
+from .keymap import (
+    FLAG_ALT,
+    FLAG_CMD,
+    FLAG_CTRL,
+    FLAG_SHIFT,
+    RETURN_ARM,
+    RETURN_IGNORE,
+    RETURN_IME,
+    RETURN_NEWLINE,
+    RETURN_PICK,
+    RETURN_SEND,
+    edit_action,
+    return_key_action,
+)
 
 try:
     from AppKit import NSApplicationActivateIgnoringOtherApps
@@ -63,6 +76,9 @@ _DOWN = 125
 _UP = 126
 _ROW_H = 34
 _LIST_CAP = 4
+# 普通回车按住多久才送出。中文输入法里按一下回车是确认未上屏的字母，
+# 要给这一下留出「短按」的余地，抖一下不该把整段送走。
+_RETURN_HOLD = 0.4
 
 
 def front_app() -> tuple[str, str]:
@@ -216,6 +232,18 @@ class SlipText(NSTextView):
             return
         objc.super(SlipText, self).keyDown_(event)
 
+    def keyUp_(self, event):
+        # 回车抬起：普通回车只是「按下」不算送出。抬起就撤掉计时，
+        # 不补一次 send()——长按够久的那些已经被 handleKey_ 送去出了。
+        # 仍转给 super，输入法也要看到这次抬起。
+        owner = self.palette
+        try:
+            if owner is not None and int(event.keyCode()) in _RETURN:
+                owner.returnReleased()
+        except Exception:
+            logger.exception("palette: key up failed")
+        objc.super(SlipText, self).keyUp_(event)
+
     # 菜单栏应用没有编辑菜单，⌘C/⌘X/⌘V/⌘A/⌘Z 没有菜单项替它们收键。
     # NSTextView 的编辑动作本来靠菜单项接住这些组合键，这里直接认领。
     _DIRECT_EDITS = ("selectAll", "copy", "cut", "paste")
@@ -262,6 +290,7 @@ class Palette(NSObject):
         self._mute = False
         self._pick = None
         self._rows = []
+        self._return_held = False
         self._target = ("", "")
         self._target_pid = 0
         self._ink = _rgba(0xED, 0xED, 0xEF)
@@ -290,6 +319,7 @@ class Palette(NSObject):
             self.show()
 
     def show(self):
+        self._cancel_return_hold()
         self._capture_target()
         self._promote()
         self._activate_self()
@@ -314,6 +344,7 @@ class Palette(NSObject):
     def _shut_down(self, restore):
         was = self._open
         self._open = False
+        self._cancel_return_hold()
         self.app._slip_open = False
         if self.window is not None:
             self.window.orderOut_(None)
@@ -327,6 +358,7 @@ class Palette(NSObject):
             return
         target = self._target
         self._pick = None
+        self._cancel_return_hold()
         self._shut_down(True)
         self._set_text("")
         try:
@@ -405,14 +437,61 @@ class Palette(NSObject):
                 self._set_text(full_text[:cut])
             return True
         if code in _RETURN:
-            if shift and not cmd:
+            marked = bool(self.slip is not None and self.slip.hasMarkedText())
+            action = return_key_action(
+                shift=shift,
+                cmd=cmd,
+                marked=marked,
+                has_pick=self._pick is not None,
+                repeat=bool(event.isARepeat()),
+            )
+            if action in (RETURN_NEWLINE, RETURN_IME):
+                # 交给输入法和 NSTextView：换行照旧；未上屏的字母由输入法确认。
+                # ime 不启动计时；万一之前已经架起过计时也撤掉，绝不抢这一下。
+                if action == RETURN_IME:
+                    self._cancel_return_hold()
                 return False
-            if self._pick is not None and not cmd:
+            if action == RETURN_SEND:
+                self.send()
+                return True
+            if action == RETURN_PICK:
                 self._take_pick()
                 return True
-            self.send()
+            if action == RETURN_IGNORE:
+                # 按住连发：不重新计时，也不重复送出。
+                return True
+            # arm：按下不算送出，记下「还按着」，0.4 秒后到点才送。
+            if not self._return_held:
+                self._return_held = True
+                self.performSelector_withObject_afterDelay_(
+                    "returnHeld", None, _RETURN_HOLD
+                )
             return True
         return False
+
+    def returnReleased(self):
+        """回车抬起：撤掉计时，不补送。"""
+        self._cancel_return_hold()
+
+    def returnHeld(self):
+        """按下够久：仍然按着、面板还开着才送。"""
+        if not self._return_held:
+            return
+        if not self._open:
+            return
+        self._return_held = False
+        self.send()
+
+    def _cancel_return_hold(self):
+        self._return_held = False
+        try:
+            NSObject.cancelPreviousPerformRequestsWithTarget_selector_object_(
+                self, "returnHeld", None
+            )
+        except Exception:
+            logger.debug("palette: cancel return hold failed", exc_info=True)
+
+    returnHeld = objc.selector(returnHeld, signature=b"v@:")
 
     def textDidChange_(self, _notification):
         if self._mute or self._locking:

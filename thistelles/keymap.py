@@ -74,6 +74,40 @@ def edit_action(keycode, shift=False) -> str | None:
     return _EDIT_ACTIONS.get(code)
 
 
+RETURN_NEWLINE = "newline"
+RETURN_SEND = "send"
+RETURN_IME = "ime"
+RETURN_IGNORE = "ignore"
+RETURN_PICK = "pick"
+RETURN_ARM = "arm"
+
+
+def return_key_action(shift, cmd, marked, has_pick, repeat) -> str:
+    """回车按下的第一拍该做什么，纯函数，判定顺序即优先级。
+
+    中文输入法里打英文时，按一下回车是把未上屏的字母确认进正文，
+    不该把整段送出去；所以普通回车只「架起」计时，长按才送出。
+
+    - shift 且无 cmd：换行（Shift+回车仍是换行）
+    - cmd：立刻送出（⌘回车保持原行为）
+    - marked：输入法有未上屏文本，交还给输入法和 NSTextView
+    - repeat：自动连发，忽略，不重新计时也不送出
+    - has_pick：接受候选行，不送
+    - 其余：arm —— 架起计时，长按到点才送
+    """
+    if shift and not cmd:
+        return RETURN_NEWLINE
+    if cmd:
+        return RETURN_SEND
+    if marked:
+        return RETURN_IME
+    if repeat:
+        return RETURN_IGNORE
+    if has_pick:
+        return RETURN_PICK
+    return RETURN_ARM
+
+
 # 与 Quartz kCGEventFlagMask* 位一致（NSEvent 设备无关修饰位同源）
 MOD_FLAGS = {"cmd": FLAG_CMD, "ctrl": FLAG_CTRL, "alt": FLAG_ALT, "shift": FLAG_SHIFT}
 
