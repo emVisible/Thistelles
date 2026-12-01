@@ -9,6 +9,7 @@ import os
 
 import objc
 from AppKit import (
+    NSAnimationContext,
     NSApplication,
     NSApplicationActivationPolicyAccessory,
     NSApplicationActivationPolicyRegular,
@@ -38,7 +39,7 @@ from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
 from Quartz import CGColorCreateGenericRGB
 
 from . import config as cfg
-from . import pipe, tok, waveform
+from . import motion, pipe, tok, waveform
 from .keymap import (
     FLAG_ALT,
     FLAG_CMD,
@@ -128,6 +129,21 @@ def _rgba(r, g, b, a=1.0):
 def _cg(r, g, b, a=1.0):
     # NSColor.CGColor() 在 PyObjC 里是无类型指针，图层可能拿到已释放的颜色。
     return CGColorCreateGenericRGB(r / 255.0, g / 255.0, b / 255.0, a)
+
+
+def _begin_anim(duration, completion=None):
+    """开一段动画分组：时长从 motion 读，曲线用强 ease-out。
+
+    QuartzCore 拿不到控制点时只保留时长，不影响显隐。
+    """
+    NSAnimationContext.beginGrouping()
+    ctx = NSAnimationContext.currentContext()
+    ctx.setDuration_(duration)
+    fn = motion.timing_function()
+    if fn is not None:
+        ctx.setTimingFunction_(fn)
+    if completion is not None:
+        ctx.setCompletionHandler_(completion)
 
 
 def _row_title(row: dict, ink, dim, accent, width):
@@ -290,6 +306,7 @@ class Palette(NSObject):
         self.modeLabel = None
         self.hintLabel = None
         self._open = False
+        self._gen = 0
         self._watching = False
         self._placeholder = ""
         self._suffix = ""
@@ -332,18 +349,42 @@ class Palette(NSObject):
         self._activate_self()
         if self.window is None:
             self._build()
-        else:
-            self.window.setFrameOrigin_(self._origin())
         self._refresh_header()
         self._refresh_rows()
         self._open = True
         self.app._slip_open = True
         # 全局热键唤出时，这一拍应用往往还没激活，makeKey 会被丢掉。
-        # 当时抢一次，激活落定后再抢一次。
+        # 当时抢一次，激活落定后再抢一次。这两次只抢焦点，不重播出现动画。
         self._watch_active()
+        self._gen = motion.next_generation(self._gen)
+        self._play_show(self._gen, self._origin())
         self.focusSlip()
         self.performSelector_withObject_afterDelay_("focusSlip", None, 0.15)
         logger.info("palette: open -> %s", self._target[1] or "?")
+
+    def _play_show(self, gen, origin):
+        """先把窗口藏在最终位置下方 8pt，再 0.18s ease-out 收到 alpha 1 与最终原点。"""
+        win = self.window
+        if win is None:
+            return
+        size = win.frame().size
+        start = ((origin[0], origin[1] - motion.SLIDE), size)
+        end = (origin, size)
+        win.setAlphaValue_(0.0)
+        win.setFrame_display_(start, False)
+        win.orderFrontRegardless()
+
+        def on_finish():
+            # 已经关上了：不许把 alpha 留在 1 的收尾路径上。
+            if not motion.completion_may_settle(gen, self._gen, True, self._open):
+                return
+            win.setAlphaValue_(1.0)
+            win.setFrameOrigin_(origin)
+
+        _begin_anim(motion.PANEL_SHOW, on_finish)
+        win.animator().setAlphaValue_(1.0)
+        win.animator().setFrame_display_(end, False)
+        NSAnimationContext.endGrouping()
 
     def close(self):
         self._shut_down(True)
@@ -353,11 +394,36 @@ class Palette(NSObject):
         self._open = False
         self._cancel_return_hold()
         self.app._slip_open = False
-        if self.window is not None:
-            self.window.orderOut_(None)
         if restore and was:
             self._activate_target()
         self._demote()
+        win = self.window
+        if win is None:
+            return
+        self._gen = motion.next_generation(self._gen)
+        if not was:
+            win.orderOut_(None)
+            return
+        self._play_hide(self._gen, win)
+
+    def _play_hide(self, gen, win):
+        """0.14s ease-out 把 alpha 收到 0、原点下移 8pt；完成回调里再 orderOut。"""
+        frame = win.frame()
+        end = ((frame.origin.x, frame.origin.y - motion.SLIDE), frame.size)
+
+        def on_finish():
+            # 期间又被打开：不许 orderOut，也不许把 alpha 打回 0。
+            if not motion.completion_may_settle(gen, self._gen, False, self._open):
+                return
+            win.orderOut_(None)
+            # 复位，下次打开才不会从看不见/偏移的状态起步。
+            win.setAlphaValue_(1.0)
+            win.setFrameOrigin_(self._origin())
+
+        _begin_anim(motion.PANEL_HIDE, on_finish)
+        win.animator().setAlphaValue_(0.0)
+        win.animator().setFrame_display_(end, False)
+        NSAnimationContext.endGrouping()
 
     def send(self):
         text = self._plain().strip()
