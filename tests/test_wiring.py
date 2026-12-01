@@ -142,6 +142,7 @@ class ApplyConfigWiringTest(unittest.TestCase):
             "history_limit",      # 消费点: main._transcribe_async -> hist.add
             "auto_stop_silence_s",  # 消费点: main._poll_amplitude
             "max_record_s",       # 消费点: main._poll_amplitude
+            "app_routes",         # 消费点: main._output_text -> config.route_for
         }
         unhandled = set(defaults) - handled - generic_ok
         self.assertEqual(unhandled, set(), f"DEFAULTS 键缺少 apply_config 处理: {unhandled}")

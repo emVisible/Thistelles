@@ -73,6 +73,22 @@ def front_app() -> tuple[str, str]:
         return "", ""
 
 
+def front_app_pid() -> int:
+    """当前前台应用的 pid；拿不到返回 0。
+
+    为什么要 pid：只记 bundle id 时，恢复焦点会遍历 runningApplications 找第一个
+    同 bundle 的实例——同一个应用开了两个窗口、或者它中途重启过，就会激活错的那个，
+    或者静默失败（旧实现只 logger.debug，用户看到的是"投递没了"）。
+    """
+    try:
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is None:
+            return 0
+        return int(app.processIdentifier())
+    except Exception:
+        return 0
+
+
 def _own_bundle() -> str:
     try:
         return str(NSRunningApplication.currentApplication().bundleIdentifier() or "")
@@ -221,6 +237,7 @@ class Palette(NSObject):
         self._pick = None
         self._rows = []
         self._target = ("", "")
+        self._target_pid = 0
         self._ink = _rgba(0xED, 0xED, 0xEF)
         self._dim = _rgba(0x8A, 0x8F, 0x98)
         self._accent = _rgba(0x9D, 0x8F, 0xF0)
@@ -715,6 +732,7 @@ class Palette(NSObject):
         bundle, name = front_app()
         if bundle and bundle != _own_bundle():
             self._target = (bundle, name)
+            self._target_pid = front_app_pid()
 
     def _promote(self):
         self._promoted = False
@@ -767,17 +785,44 @@ class Palette(NSObject):
             except Exception:
                 logger.debug("palette: activate failed", exc_info=True)
 
-    def _activate_target(self):
+    def _activate_target(self) -> bool:
+        """把焦点还给调用前的应用。返回是否成功。
+
+        顺序很要紧：**先按 pid 找**，pid 死了再按 bundle 找。
+        只按 bundle 找会激活同应用的另一实例（多窗口场景很常见），
+        而 pid 是唯一能指认「刚才那个」的东西。
+        """
         bundle = self._target[0] if self._target else ""
         if not bundle:
-            return
+            return True
+        pid = int(getattr(self, "_target_pid", 0) or 0)
+        apps = []
         try:
-            for app in NSWorkspace.sharedWorkspace().runningApplications():
+            apps = list(NSWorkspace.sharedWorkspace().runningApplications())
+        except Exception:
+            logger.debug("palette: cannot list running apps", exc_info=True)
+
+        # 1) pid 精确匹配
+        if pid:
+            for app in apps:
+                try:
+                    if int(app.processIdentifier()) == pid and app.isTerminated() is False:
+                        app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+                        return True
+                except Exception:
+                    continue
+            logger.info("palette: target pid %s gone, falling back to bundle %s", pid, bundle)
+
+        # 2) bundle 降级
+        for app in apps:
+            try:
                 if str(app.bundleIdentifier() or "") == bundle:
                     app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
-                    return
-        except Exception:
-            logger.debug("palette: restore focus failed", exc_info=True)
+                    return True
+            except Exception:
+                continue
+        logger.warning("palette: restore focus failed (bundle=%s pid=%s)", bundle, pid)
+        return False
 
 
 def _label(text, x, y, width, color, size, align):

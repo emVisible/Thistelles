@@ -871,7 +871,11 @@ class VoiceInputApp(rumps.App):
         hist.add(text, self._config["history_limit"])
         pipe.record(text, origin, app_id, app_name)
         self._last_text = text
-        mode = self._config.get("output_mode", "paste")
+        # 按前台应用覆盖投递方式（ADR 020）。查不到就退回全局 output_mode，
+        # bundle id 精确匹配——猜错会把话粘进密码框。
+        mode = cfg.route_for(self._config, app_id)
+        if mode != self._config.get("output_mode"):
+            logger.info("deliver: route override %s -> %s", app_id, mode)
         # 面板送出前刚把焦点还给目标应用，比同窗粘贴多等一会儿。
         delay = max(int(self._config.get("paste_delay_ms", 120) or 0), min_delay)
 

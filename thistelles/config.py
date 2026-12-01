@@ -4,6 +4,13 @@ import os
 DATA_DIR = os.path.expanduser("~/.voice-input")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 
+# 投递路由（ADR 020）：按前台应用覆盖 output_mode。
+# 只管「投到哪」，不管「认什么」——识别侧的应用上下文是另一件事。
+# 键是 bundle id，值是 OUTPUT_MODES 之一。缺键 = 走全局 output_mode。
+#
+# 预置依据是「粘错了会出事」，不是「这样更酷」：
+#   终端 —— 粘完通常想立刻执行，但自动回车有风险，故只复制不粘贴
+#   密码 —— 辅助功能模拟的 Cmd+V 在安全输入框里会静默失效，还可能把明文留在剪贴板
 DEFAULTS = {
     "hotkey": "cmd+shift+'",
     "palette_hotkey": "cmd+shift+;",
@@ -22,15 +29,19 @@ DEFAULTS = {
     "model_idle_unload_min": 30,
     "input_device_name": "",
     "model_variant": "fp16",
+    # 必须是字面量：tests/test_wiring.py 用 ast.literal_eval 解析 DEFAULTS，
+    # 换成 dict(DEFAULT_APP_ROUTES) 会让那个守卫直接 KeyError。
+    "app_routes": {
+        "com.apple.Terminal": "clipboard",
+        "com.googlecode.iterm2": "clipboard",
+        "com.microsoft.VSCode": "paste",
+    },
 }
 
 OUTPUT_MODES = ["paste", "both", "clipboard"]
 HOTKEY_MODES = ["toggle", "ptt"]
 MODEL_VARIANTS = ["fp16", "q4"]
 UI_LANGUAGES = ["zh-CN", "en-US"]
-
-OUTPUT_MODES = ["paste", "both", "clipboard"]
-HOTKEY_MODES = ["toggle", "ptt"]
 
 
 def _sanitize_number(cfg: dict, key: str, default, minimum: float = 0.0):
@@ -102,3 +113,19 @@ def values_match(def_value, stored) -> bool:
         except (TypeError, ValueError):
             return False
     return str(def_value) == str(stored)
+
+
+def route_for(cfg: dict, bundle_id: str, default: str | None = None) -> str:
+    """查出这个前台应用该用哪种投递方式。
+
+    查不到就退回全局 output_mode。**不做模糊匹配**——bundle id 是精确标识，
+    猜错的代价（把话粘进密码框）比「没享受到定制」大得多。
+    """
+    fallback = default or (cfg.get("output_mode") or "paste")
+    routes = cfg.get("app_routes")
+    if not isinstance(routes, dict) or not bundle_id:
+        return fallback
+    mode = routes.get(bundle_id)
+    if isinstance(mode, str) and mode in OUTPUT_MODES:
+        return mode
+    return fallback
