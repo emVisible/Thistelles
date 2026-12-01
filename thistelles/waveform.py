@@ -14,8 +14,25 @@ from AppKit import (
 )
 from Foundation import NSAttributedString
 
+from . import motion
+
 
 THORN_COUNT = 32
+
+
+def _begin_anim(duration, completion=None):
+    """开一段动画分组：时长从 motion 读，曲线用强 ease-out。
+
+    QuartzCore 拿不到控制点时只保留时长，不影响显隐。
+    """
+    NSAnimationContext.beginGrouping()
+    ctx = NSAnimationContext.currentContext()
+    ctx.setDuration_(duration)
+    fn = motion.timing_function()
+    if fn is not None:
+        ctx.setTimingFunction_(fn)
+    if completion is not None:
+        ctx.setCompletionHandler_(completion)
 
 
 class _ThornView(NSView):
@@ -128,11 +145,18 @@ class WaveformOverlay:
         self._config = config or {}
         self._view = None
         self._window = None
-        self._hiding = False
+        # 正在淡出的窗口。立刻从 _window 摘掉，show() 可以直接顶掉它。
+        self._fading = None
+        self._gen = 0
 
     def show(self):
-        if self._window or self._hiding:
+        if self._window is not None:
             return
+        # 上一次淡出还没结束就又要出现：直接顶掉，旧窗口立刻收起。
+        old = self._fading
+        self._fading = None
+        if old is not None:
+            old.orderOut_(None)
         screen = self._screen_under_mouse() or NSScreen.mainScreen().frame()
         if screen is None:
             return
@@ -164,11 +188,12 @@ class WaveformOverlay:
         self._view = _ThornView.alloc().initWithFrame_(((0, 0), (w, h)))
         self._window.setContentView_(self._view)
 
-        self._window.setAlphaValue_(0)
-        self._window.orderFrontRegardless()
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(0.15)
-        self._window.animator().setAlphaValue_(1)
+        self._gen = motion.next_generation(self._gen)
+        win = self._window
+        win.setAlphaValue_(0)
+        win.orderFrontRegardless()
+        _begin_anim(motion.WAVE_SHOW)
+        win.animator().setAlphaValue_(1)
         NSAnimationContext.endGrouping()
 
     @staticmethod
@@ -190,29 +215,34 @@ class WaveformOverlay:
     def update(self, amplitude: float, elapsed_text: str = ""):
         drive(self._view, amplitude, elapsed_text)
 
-    def dismiss(self):
-        """立刻收起，不做淡出。输入面板接管这根藤时用。"""
+    def _fade_out(self):
+        """0.14s ease-out 收到 0；立刻拆掉引用，振幅刷新打不到正在消失的窗口。"""
         win = self._window
         self._window = None
         self._view = None
-        self._hiding = False
-        if win is not None:
-            win.orderOut_(None)
-
-    def hide(self):
-        if not self._window:
+        if win is None:
             return
-        self._hiding = True
-        win = self._window
-        self._window = None
-        self._view = None
+        self._fading = win
+        self._gen = motion.next_generation(self._gen)
+        gen = self._gen
 
         def on_finish():
+            # 期间又被顶掉/重新打开：不许收尾，更不能藏掉新窗口。
+            if not motion.completion_may_settle(
+                gen, self._gen, False, self._window is not None
+            ):
+                return
+            if self._fading is win:
+                self._fading = None
             win.orderOut_(None)
-            self._hiding = False
 
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(0.2)
-        NSAnimationContext.currentContext().setCompletionHandler_(on_finish)
+        _begin_anim(motion.WAVE_HIDE, on_finish)
         win.animator().setAlphaValue_(0)
         NSAnimationContext.endGrouping()
+
+    def dismiss(self):
+        """面板接管这根藤时也走同样的短淡出，不再硬切。"""
+        self._fade_out()
+
+    def hide(self):
+        self._fade_out()
