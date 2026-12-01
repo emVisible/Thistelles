@@ -37,6 +37,7 @@ from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
 
 from Quartz import CGColorCreateGenericRGB
 
+from . import config as cfg
 from . import pipe, tok, waveform
 from .keymap import FLAG_ALT, FLAG_CMD, FLAG_SHIFT
 
@@ -662,7 +663,16 @@ class Palette(NSObject):
         self._placeholder = self.app._tr("palette_empty")
 
     def _mode_text(self) -> str:
-        mode = self.app.config_get("output_mode", "paste")
+        # 标题说的是「这一下会怎么投」，不是全局默认：按本次捕获的目标应用
+        # 查路由。Terminal 只复制；没有路由的 bundle 才退回全局模式。
+        bundle = self._target[0] if self._target else ""
+        mode = cfg.route_for(
+            {
+                "output_mode": self.app.config_get("output_mode", "paste"),
+                "app_routes": self.app.config_get("app_routes", None),
+            },
+            bundle,
+        )
         key = {
             "paste": "palette_paste",
             "both": "palette_both",

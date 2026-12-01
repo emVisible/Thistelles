@@ -2,6 +2,23 @@ Changelog
 
 ## [Unreleased]
 
+### Fixed（投递收紧：失败写回剪贴板，通知说真话，再次插入不二次记账）
+
+- **粘贴失败会把上一份剪贴板永久弄丢**。`inserter.deliver` 在 `paste` 模式下
+  先写新文本进剪贴板、再发 Cmd+V；事件没发出去时原来只 `return False`，
+  新文本就留在剪贴板里，用户复制过的东西没了。现在**立刻同步写回**上一份
+  （不再走 0.6 秒线程——根本没人会来消费这次粘贴）。上一份为空则不动
+- **投递线程抛错时弹「未识别到语音」**，等于让人以为要重说一遍。这条文案
+  现在只留给听写真的没识别到语音。粘贴失败（`pasted` 为 False 且本该粘贴）
+  和线程异常改用新文案「没能插入到光标处」/ “Could Not Insert at Cursor”
+- **历史菜单加「再次插入」**：复用 `_last_text`，按当前前台应用的 bundle id
+  走 `route_for` 再 `inserter.deliver`，**不写历史、不记账**——点两下不会多两条。
+  没有上一段文字时置灰（`set_callback(None)`）。不加全局热键
+- **面板标题只读全局 `output_mode`**，改成读本次目标的 `route_for` 结果：
+  Terminal 显示「仅复制」，没有路由的 bundle 才退回全局模式。标题与投递
+  从此同一处判断，不再说一套做一套。路由仍是 bundle id 精确匹配，不做模糊匹配
+- 测试：`test_inserter` 5 → 8，`test_routing` 12 → 23
+
 ### Fixed（重建指纹含路径 → 每次 install 都换 cdhash）
 
 - **`.build-stamp` 里放了解析后的解释器路径**。uv 升级 patch 版会多出一个目录

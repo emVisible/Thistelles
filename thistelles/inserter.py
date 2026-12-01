@@ -132,4 +132,10 @@ def deliver(text: str, mode: str, delay_ms: int) -> tuple[bool, str]:
         threading.Thread(target=restore, daemon=True).start()
         return True, "paste"
 
+    # 粘贴没发出去（例如辅助功能拒收 CGEvent）：这句话根本没到光标处，
+    # 剪贴板里留着它只会顶掉用户原来的内容。上一份还在就直接写回，
+    # 不必再等 0.6 秒的线程——根本没有人会来消费这次粘贴。
+    if prev_clipboard:
+        set_clipboard(prev_clipboard)
+
     return False, "clipboard"

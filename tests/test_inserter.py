@@ -68,6 +68,44 @@ class InserterTest(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(self.clipboard["v"], "hello")
 
+    def test_failed_paste_puts_previous_clipboard_back_immediately(self):
+        # 粘贴事件没发出去：文字没到光标处，剪贴板里也不该留着它。
+        # 写回必须是同步的——0.6 秒线程是给「粘贴成功后还原」用的，
+        # 这里根本没人会来消费这次粘贴，等于把上一份永久弄丢。
+        writes = []
+
+        def record(text):
+            writes.append(text)
+            self.clipboard["v"] = text
+            return True
+
+        self.clipboard["v"] = "previous"
+        with mock.patch.object(ins, "set_clipboard", side_effect=record), \
+             mock.patch.object(ins, "paste_at_cursor", return_value=False):
+            pasted, eff = self._run("paste")
+        self.assertEqual((pasted, eff), (False, "clipboard"))
+        # 返回前就已经写完：hello 写进去，previous 立刻写回
+        self.assertEqual(writes, ["hello", "previous"])
+        self.assertEqual(self.clipboard["v"], "previous")
+
+    def test_failed_paste_with_empty_previous_clipboard_writes_once(self):
+        # 上一份是空的：没有什么可写回的，也不要多此一举。
+        writes = []
+        with mock.patch.object(
+            ins, "set_clipboard", side_effect=lambda t: writes.append(t) or True
+        ), mock.patch.object(ins, "paste_at_cursor", return_value=False):
+            pasted, eff = self._run("paste")
+        self.assertEqual((pasted, eff), (False, "clipboard"))
+        self.assertEqual(writes, ["hello"])
+
+    def test_both_mode_failure_keeps_text_for_manual_paste(self):
+        # 'both' 本来就要把文字留在剪贴板里，粘贴失败也一样。
+        self.clipboard["v"] = "previous"
+        with mock.patch.object(ins, "paste_at_cursor", return_value=False):
+            pasted, eff = self._run("both")
+        self.assertEqual((pasted, eff), (False, "both"))
+        self.assertEqual(self.clipboard["v"], "hello")
+
 
 if __name__ == "__main__":
     unittest.main()

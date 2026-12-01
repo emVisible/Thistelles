@@ -103,6 +103,7 @@ UI_STRINGS = {
         "history_search": "搜索历史…",
         "history_pin": "📌 序号置顶/取消…",
         "history_export": "导出历史…",
+        "history_reinsert": "再次插入",
         "history_clear_search": "✕ 显示全部",
         "history_no_match": "无匹配结果",
         "dlg_ok": "确定",
@@ -148,6 +149,7 @@ UI_STRINGS = {
         "notify_busy": "上一段还在转写中，请稍候",
         "notify_copied": "已复制到剪贴板",
         "notify_pasted": "已插入到光标处",
+        "notify_insert_failed": "没能插入到光标处",
         "notify_fail": "未识别到语音",
         "notify_cancelled": "已取消",
         "notify_retry": "请重试",
@@ -162,6 +164,7 @@ UI_STRINGS = {
         "history_search": "Search History…",
         "history_pin": "📌 Pin/Unpin by #…",
         "history_export": "Export History…",
+        "history_reinsert": "Insert Again",
         "history_clear_search": "✕ Show All",
         "history_no_match": "No Matches",
         "dlg_ok": "OK",
@@ -207,6 +210,7 @@ UI_STRINGS = {
         "notify_busy": "Still transcribing previous clip, please wait",
         "notify_copied": "Copied to Clipboard",
         "notify_pasted": "Inserted at Cursor",
+        "notify_insert_failed": "Could Not Insert at Cursor",
         "notify_fail": "No Speech Detected",
         "notify_cancelled": "Cancelled",
         "notify_retry": "Please try again",
@@ -266,6 +270,8 @@ class VoiceInputApp(rumps.App):
         self._history_pin_item.set_callback(self._on_history_pin_dialog)
         self._history_export_item = rumps.MenuItem(self._tr("history_export"))
         self._history_export_item.set_callback(self._on_history_export)
+        # 「再次插入」复用 _last_text：只投递，不写历史、不记账。
+        self._history_reinsert_item = rumps.MenuItem(self._tr("history_reinsert"))
         self._dialog_pending = False
 
         self._settings_item = rumps.MenuItem(self._tr("settings_open"))
@@ -629,6 +635,16 @@ class VoiceInputApp(rumps.App):
             except Exception:
                 logger.warning("perm: ax prompt failed", exc_info=True)
 
+        elif action == "notify_insert_failed":
+            _play_sound("stop")
+            notify(
+                self._tr("notify_title"),
+                self._tr("notify_insert_failed"),
+                self._tr("notify_retry"),
+            )
+            # 文字已经记下了：让「再次插入」随 _last_text 变得可点。
+            self._rebuild_history()
+
         elif action == "notify_fail":
             _play_sound("stop")
             notify(self._tr("notify_title"), self._tr("notify_fail"), self._tr("notify_retry"))
@@ -873,6 +889,7 @@ class VoiceInputApp(rumps.App):
         self._last_text = text
         # 按前台应用覆盖投递方式（ADR 020）。查不到就退回全局 output_mode，
         # bundle id 精确匹配——猜错会把话粘进密码框。
+        # 与面板标题共用 route_for：标题说「仅复制」，这里就只复制。
         mode = cfg.route_for(self._config, app_id)
         if mode != self._config.get("output_mode"):
             logger.info("deliver: route override %s -> %s", app_id, mode)
@@ -884,10 +901,15 @@ class VoiceInputApp(rumps.App):
                 pasted, eff = ins.deliver(text, mode, delay)
             except Exception:
                 logger.exception("deliver failed")
-                self._queue.put(("notify_fail", None))
+                # 投递炸了不等于没听清：文案必须说「没插进去」，别让人以为要重说。
+                self._queue.put(("notify_insert_failed", None))
                 return
             if eff == "paste" and pasted:
                 self._queue.put(("notify_pasted", text))
+            elif not pasted and mode != "clipboard":
+                # 本该粘贴、事件却没发出去：话没到光标处。
+                # 这里也不能说「已复制」——失败路径会把剪贴板写回上一份。
+                self._queue.put(("notify_insert_failed", None))
             else:
                 self._queue.put(("notify_ok", text))
 
@@ -916,6 +938,12 @@ class VoiceInputApp(rumps.App):
         self._history_menu.add(self._history_pin_item)
         self._history_export_item.title = self._tr("history_export")
         self._history_menu.add(self._history_export_item)
+        # 没有上一段文字时置灰（set_callback(None) 会让菜单项不可点）。
+        self._history_reinsert_item.title = self._tr("history_reinsert")
+        self._history_reinsert_item.set_callback(
+            self._on_history_reinsert if self._last_text else None
+        )
+        self._history_menu.add(self._history_reinsert_item)
 
         query = (self._history_query or "").strip().lower()
         rows = hist.ordered()
@@ -957,6 +985,35 @@ class VoiceInputApp(rumps.App):
     def _clear_history_search(self, _):
         self._history_query = None
         self._rebuild_history()
+
+    def _on_history_reinsert(self, _):
+        """把上一句再投一次。只投递——历史与账本都不该因重投而多记一笔。"""
+        text = self._last_text
+        if not text:
+            return
+        app_id, app_name = self._front_app()
+        # 终端只复制：route_for 按 bundle id 精确匹配，Terminal 路由就是 clipboard。
+        mode = cfg.route_for(self._config, app_id)
+        logger.info(
+            "history: reinsert %d chars -> %s (%s)", len(text), app_name or "?", mode
+        )
+        delay = int(self._config.get("paste_delay_ms", 120) or 0)
+
+        def worker():
+            try:
+                pasted, _eff = ins.deliver(text, mode, delay)
+            except Exception:
+                logger.exception("reinsert failed")
+                self._queue.put(("notify_insert_failed", None))
+                return
+            if mode == "paste" and pasted:
+                self._queue.put(("notify_pasted", text))
+            elif mode != "clipboard" and not pasted:
+                self._queue.put(("notify_insert_failed", None))
+            else:
+                self._queue.put(("notify_ok", text))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     @staticmethod
     def _osascript_escape(s: str) -> str:
@@ -1068,6 +1125,7 @@ class VoiceInputApp(rumps.App):
         self._history_menu.title = self._tr("history")
         self._history_search_item.title = self._tr("history_search")
         self._history_export_item.title = self._tr("history_export")
+        self._history_reinsert_item.title = self._tr("history_reinsert")
         self._quit_item.title = self._tr("quit")
 
     # ── cleanup ─────────────────────────────────────────────────────
