@@ -13,6 +13,7 @@ from . import inserter as ins
 from . import log as log_mod
 from . import notifications as notif
 from . import pipe
+from . import profile_pack
 from . import recorder
 from . import transcriber
 from . import vocab
@@ -106,6 +107,13 @@ UI_STRINGS = {
         "history_reinsert": "再次插入",
         "history_clear_search": "✕ 显示全部",
         "history_no_match": "无匹配结果",
+        "profile_export": "导出配置与语料…",
+        "profile_import": "导入配置与语料…",
+        "notify_profile_exported": "已导出配置与语料",
+        "notify_profile_imported": "已导入配置与语料",
+        "notify_profile_import_hint": "覆盖同名文件，不合并，也不删除压缩包里没有的文件",
+        "notify_profile_failed": "资料包操作失败",
+        "notify_profile_empty": "压缩包里没有可导入的文件",
         "dlg_ok": "确定",
         "dlg_cancel": "取消",
         "dlg_search_prompt": "输入关键词过滤历史记录：",
@@ -167,6 +175,13 @@ UI_STRINGS = {
         "history_reinsert": "Insert Again",
         "history_clear_search": "✕ Show All",
         "history_no_match": "No Matches",
+        "profile_export": "Export Settings & Corpus…",
+        "profile_import": "Import Settings & Corpus…",
+        "notify_profile_exported": "Exported settings & corpus",
+        "notify_profile_imported": "Imported settings & corpus",
+        "notify_profile_import_hint": "Overwrites same-named files, does not merge, and leaves files absent from the zip untouched",
+        "notify_profile_failed": "Profile pack failed",
+        "notify_profile_empty": "No importable files in the zip",
         "dlg_ok": "OK",
         "dlg_cancel": "Cancel",
         "dlg_search_prompt": "Keyword to filter history:",
@@ -277,12 +292,20 @@ class VoiceInputApp(rumps.App):
         self._settings_item = rumps.MenuItem(self._tr("settings_open"))
         self._settings_item.set_callback(lambda _: self.open_settings())
 
+        self._profile_export_item = rumps.MenuItem(self._tr("profile_export"))
+        self._profile_export_item.set_callback(self._on_profile_export)
+        self._profile_import_item = rumps.MenuItem(self._tr("profile_import"))
+        self._profile_import_item.set_callback(self._on_profile_import)
+
         self.menu = [
             self._toggle_item,
             self._palette_item,
             None,
             self._history_menu,
             self._settings_item,
+            None,
+            self._profile_export_item,
+            self._profile_import_item,
             None,
             self._quit_item,
         ]
@@ -1143,6 +1166,66 @@ class VoiceInputApp(rumps.App):
         hist.clear()
         self._rebuild_history()
 
+    # ── 用户资料包（配置与语料进出）─────────────────────────────────
+
+    def _on_profile_export(self, _):
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        path = os.path.expanduser(f"~/Downloads/thistelles-backup-{ts}.zip")
+        try:
+            names = profile_pack.export_zip(path)
+        except Exception:
+            logger.exception("profile: export failed")
+            notify(self._tr("notify_title"), self._tr("notify_profile_failed"), "")
+            return
+        try:
+            import subprocess
+
+            subprocess.Popen(["open", "-R", path])
+        except Exception:
+            logger.debug("profile: reveal failed", exc_info=True)
+        body = path.replace(os.path.expanduser("~"), "~")
+        notify(self._tr("notify_title"), self._tr("notify_profile_exported"), body)
+        logger.info("profile: exported %s (%d files)", path, len(names))
+
+    def _on_profile_import(self, _):
+        from AppKit import NSOpenPanel
+
+        panel = NSOpenPanel.openPanel()
+        panel.setAllowsMultipleSelection_(False)
+        panel.setCanChooseDirectories_(False)
+        panel.setCanChooseFiles_(True)
+        try:
+            panel.setAllowedFileTypes_(["zip"])
+        except Exception:
+            logger.debug("profile: file type filter unavailable", exc_info=True)
+        if int(panel.runModal()) != 1:  # NSModalResponseOK
+            return
+        url = panel.URL()
+        path = str(url.path()) if url is not None else ""
+        if not path:
+            return
+        try:
+            names = profile_pack.import_zip(path)
+        except Exception:
+            logger.exception("profile: import failed")
+            notify(self._tr("notify_title"), self._tr("notify_profile_failed"), "")
+            return
+        if not names:
+            notify(
+                self._tr("notify_title"), self._tr("notify_profile_empty"), ""
+            )
+            return
+        # 配置已落盘：换掉内存里的配置，再走保存热键时那条重新绑定热键的路。
+        self._config = cfg.load()
+        self._sync_hotkey()
+        self._rebuild_history()
+        notify(
+            self._tr("notify_title"),
+            self._tr("notify_profile_imported"),
+            self._tr("notify_profile_import_hint"),
+        )
+        logger.info("profile: imported %d files from %s", len(names), path)
+
     # ── permissions & links ────────────────────────────────────────
 
     def _refresh_ui(self):
@@ -1154,6 +1237,8 @@ class VoiceInputApp(rumps.App):
         self._history_export_item.title = self._tr("history_export")
         self._history_reinsert_item.title = self._tr("history_reinsert")
         self._quit_item.title = self._tr("quit")
+        self._profile_export_item.title = self._tr("profile_export")
+        self._profile_import_item.title = self._tr("profile_import")
 
     # ── cleanup ─────────────────────────────────────────────────────
 

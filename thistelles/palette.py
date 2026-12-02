@@ -5,21 +5,18 @@
 """
 
 import logging
-import os
 
 import objc
 from AppKit import (
     NSAnimationContext,
     NSApplication,
     NSApplicationActivationPolicyAccessory,
-    NSApplicationActivationPolicyRegular,
     NSBackingStoreBuffered,
     NSButton,
     NSColor,
     NSFloatingWindowLevel,
     NSFont,
     NSLayoutManager,
-    NSImage,
     NSMutableParagraphStyle,
     NSMakeRect,
     NSRunningApplication,
@@ -38,6 +35,7 @@ from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
 
 from Quartz import CGColorCreateGenericRGB
 
+from . import app_icon
 from . import config as cfg
 from . import motion, pipe, snippets, tok, waveform
 from .keymap import (
@@ -1021,15 +1019,7 @@ class Palette(NSObject):
     def _promote(self):
         self._promoted = False
         try:
-            app = NSApplication.sharedApplication()
-            if int(app.activationPolicy()) != NSApplicationActivationPolicyRegular:
-                app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
-                self._promoted = True
-            if app.applicationIconImage() is None:
-                icon_path = os.path.join(os.path.dirname(__file__), "assets", "mic_idle.png")
-                img = NSImage.alloc().initWithContentsOfFile_(icon_path)
-                if img is not None:
-                    app.setApplicationIconImage_(img)
+            self._promoted = app_icon.promote_to_regular()
         except Exception:
             logger.debug("palette: promote failed", exc_info=True)
 

@@ -21,13 +21,11 @@ import webbrowser
 from AppKit import (
     NSApplication,
     NSApplicationActivationPolicyAccessory,
-    NSApplicationActivationPolicyRegular,
     NSBackingStoreBuffered,
     NSButton,
     NSColor,
     NSFloatingWindowLevel,
     NSFont,
-    NSImage,
     NSMakeRect,
     NSPopUpButton,
     NSRadioButton,
@@ -42,6 +40,7 @@ from AppKit import (
 )
 from Foundation import NSObject, NSMakePoint
 
+from . import app_icon
 from . import config as cfg
 from . import hotkeys
 from . import inserter as ins
@@ -287,19 +286,9 @@ class SettingsPanel(NSObject):
 
     def _promote_policy(self):
         try:
-            app = NSApplication.sharedApplication()
-            if int(app.activationPolicy()) != NSApplicationActivationPolicyRegular:
-                app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
-                self._policy_promoted = True
-            # accessory 进程没有 Dock 图标缓存；提升为 regular 后程序化注入，
-            # 避免 Dock/任务切换显示空白图标
-            if app.applicationIconImage() is None:
-                icon_path = os.path.join(
-                    os.path.dirname(__file__), "assets", "mic_idle.png"
-                )
-                img = NSImage.alloc().initWithContentsOfFile_(icon_path)
-                if img is not None:
-                    app.setApplicationIconImage_(img)
+            # 提升为 regular 前统一换上包里的 AppIcon.icns；
+            # accessory 进程没有 Dock 图标缓存，旧图像也可能是空白的。
+            self._policy_promoted = app_icon.promote_to_regular()
         except Exception:
             logger.debug("settings: policy promote failed", exc_info=True)
 
