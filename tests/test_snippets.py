@@ -4,6 +4,9 @@ import unittest
 
 from thistelles import snippets
 
+# 测试不碰用户真实的 app.log：迁移日志别传给 thistelles 根日志器的文件处理器。
+snippets.logger.propagate = False
+
 
 class SnippetStoreTest(unittest.TestCase):
     def setUp(self):
@@ -36,8 +39,20 @@ class SnippetStoreTest(unittest.TestCase):
         self.assertFalse(snippets.save_snippet(";addr", "", db_path=self.db))
         self.assertFalse(snippets.save_snippet(";addr", "   ", db_path=self.db))
         self.assertFalse(snippets.save_snippet(";has space", "x", db_path=self.db))
-        self.assertFalse(snippets.save_snippet("好", "x", db_path=self.db))
+        self.assertFalse(snippets.save_snippet(";", "x", db_path=self.db))
+        self.assertFalse(snippets.save_snippet("；", "x", db_path=self.db))
+        self.assertFalse(snippets.save_snippet(";[a;b]", "x", db_path=self.db))
+        self.assertFalse(snippets.save_snippet(";" + "a" * 33, "x", db_path=self.db))
         self.assertEqual(snippets.all_snippets(self.db), {})
+
+    def test_chinese_token_and_fullwidth_semicolon_saved(self):
+        self.assertTrue(snippets.save_snippet("地址", "北京", db_path=self.db))
+        self.assertEqual(snippets.all_snippets(self.db), {";地址": "北京"})
+        # 全角分号按半角存；同名再存即修改
+        self.assertTrue(snippets.save_snippet("；地址", "上海", db_path=self.db))
+        self.assertEqual(snippets.all_snippets(self.db), {";地址": "上海"})
+        self.assertTrue(snippets.save_snippet("  ;地址  ", "广州", db_path=self.db))
+        self.assertEqual(snippets.all_snippets(self.db), {";地址": "广州"})
 
     def test_delete(self):
         snippets.save_snippet(";addr", "北京", db_path=self.db)
@@ -112,7 +127,7 @@ class ParseSnippetsTest(unittest.TestCase):
             "# 注释\n"
             "\n"
             "- ;ok → 正文\n"
-            "- ;bad! → 不行\n"
+            "- ;bad；x → 不行\n"
             "- foo→没有记号\n"
             "- ;nobody →   \n"
             "- ;onlypipe → |\n"
@@ -129,8 +144,14 @@ class ParseSnippetsTest(unittest.TestCase):
         md = "- ;x → 第一\n- ;x → 第二\n"
         self.assertEqual(snippets.parse_snippets(md), {";x": "第一"})
 
-    def test_fullwidth_semicolon_rejected(self):
-        self.assertEqual(snippets.parse_snippets("- ；addr → 正文\n"), {})
+    def test_fullwidth_semicolon_is_normalized(self):
+        self.assertEqual(snippets.parse_snippets("- ；addr → 正文\n"), {";addr": "正文"})
+
+    def test_chinese_token_parsed(self):
+        self.assertEqual(
+            snippets.parse_snippets("- ;地址 → 北京市朝阳区\n"),
+            {";地址": "北京市朝阳区"},
+        )
 
 
 class ExpandAtTest(unittest.TestCase):
@@ -195,8 +216,22 @@ class ExpandAtTest(unittest.TestCase):
     def test_case_sensitive(self):
         self.assertIsNone(snippets.expand_at(";Addr", 5, self.table))
 
-    def test_fullwidth_is_none(self):
-        self.assertIsNone(snippets.expand_at("；addr", 5, self.table))
+    def test_fullwidth_semicolon_looks_up_halfwidth_token(self):
+        # 全角分号按半角记号去查库
+        new_text, cursor = snippets.expand_at("；addr", 5, self.table)
+        self.assertEqual(new_text, "北京市朝阳区88号")
+        self.assertEqual(cursor, len("北京市朝阳区"))
+
+    def test_chinese_token_expands(self):
+        table = {";地址": "北京市朝阳区"}
+        text = "寄到 ;地址"
+        new_text, cursor = snippets.expand_at(text, len(text), table)
+        self.assertEqual(new_text, "寄到 北京市朝阳区")
+        self.assertEqual(cursor, len(new_text))
+
+    def test_glued_chinese_token_is_none(self):
+        table = {";地址": "北京市"}
+        self.assertIsNone(snippets.expand_at("寄到;地址", len("寄到;地址"), table))
 
     def test_no_recursion_into_replacement(self):
         new_text, _ = snippets.expand_at(";nested", 7, self.table)
@@ -204,6 +239,94 @@ class ExpandAtTest(unittest.TestCase):
 
     def test_empty_template_is_none(self):
         self.assertIsNone(snippets.expand_at(";empty", 6, self.table))
+
+
+class NormalizeTokenTest(unittest.TestCase):
+    def test_bare_and_prefixed(self):
+        self.assertEqual(snippets.normalize_token("addr"), ";addr")
+        self.assertEqual(snippets.normalize_token(";addr"), ";addr")
+        self.assertEqual(snippets.normalize_token("；addr"), ";addr")
+        self.assertEqual(snippets.normalize_token("  ;addr  "), ";addr")
+
+    def test_chinese(self):
+        self.assertEqual(snippets.normalize_token("地址"), ";地址")
+        self.assertEqual(snippets.normalize_token("；地址"), ";地址")
+        self.assertEqual(snippets.normalize_token(" ;地址 "), ";地址")
+
+    def test_rejects_empty_and_semicolon_only(self):
+        self.assertIsNone(snippets.normalize_token(""))
+        self.assertIsNone(snippets.normalize_token("   "))
+        self.assertIsNone(snippets.normalize_token(";"))
+        self.assertIsNone(snippets.normalize_token("；"))
+        self.assertIsNone(snippets.normalize_token(";;"))
+
+    def test_rejects_whitespace_and_inner_semicolon(self):
+        self.assertIsNone(snippets.normalize_token(";a b"))
+        self.assertIsNone(snippets.normalize_token(";a;b"))
+        self.assertIsNone(snippets.normalize_token(";a；b"))
+
+    def test_length_bounds(self):
+        self.assertEqual(snippets.normalize_token("a" * 32), ";" + "a" * 32)
+        self.assertIsNone(snippets.normalize_token("a" * 33))
+
+
+class ExpandTemplateTest(unittest.TestCase):
+    def test_pipe_cursor(self):
+        self.assertEqual(snippets.expand_template("a|b"), ("ab", 1))
+
+    def test_double_pipe_is_literal(self):
+        self.assertEqual(snippets.expand_template("a||b"), ("a|b", 3))
+
+    def test_no_pipe_cursor_at_end(self):
+        self.assertEqual(snippets.expand_template("plain"), ("plain", 5))
+
+    def test_newline_escape(self):
+        self.assertEqual(snippets.expand_template("第一行\\n第二行"), ("第一行\n第二行", 7))
+
+
+class MatchRowsTest(unittest.TestCase):
+    def setUp(self):
+        self.table = {
+            ";地址": "北京市朝阳区|88号",
+            ";addr": "Some Address\\nSuite",
+            ";sig": "此致",
+            ";multi": "第一行\\n第二行|尾巴",
+        }
+
+    def test_empty_draft_sorted_and_capped(self):
+        rows = snippets.match_rows("", self.table)
+        self.assertEqual([r["token"] for r in rows], [";addr", ";multi", ";sig"])
+        for row in rows:
+            self.assertEqual(row["kind"], "snippet")
+            self.assertIs(row["ripe"], False)
+
+    def test_row_text_is_expanded_body(self):
+        rows = snippets.match_rows("addr", self.table)
+        self.assertEqual(rows[0]["text"], "Some Address\nSuite")
+
+    def test_query_matches_token_body_and_strips_semicolon(self):
+        self.assertEqual(
+            [r["token"] for r in snippets.match_rows("地址", self.table)], [";地址"]
+        )
+        self.assertEqual(
+            [r["token"] for r in snippets.match_rows(";地址", self.table)], [";地址"]
+        )
+        self.assertEqual(
+            [r["token"] for r in snippets.match_rows("北京", self.table)], [";地址"]
+        )
+
+    def test_bare_token_query(self):
+        self.assertEqual(
+            [r["token"] for r in snippets.match_rows("addr", self.table)], [";addr"]
+        )
+
+    def test_newline_or_long_draft_drops_snippets(self):
+        self.assertEqual(snippets.match_rows("地址\n继续写", self.table), [])
+        self.assertEqual(snippets.match_rows("字" * 41, self.table), [])
+
+    def test_limit_and_empty_table(self):
+        self.assertEqual(len(snippets.match_rows("", self.table, limit=2)), 2)
+        self.assertEqual(snippets.match_rows("", {}), [])
 
 
 if __name__ == "__main__":

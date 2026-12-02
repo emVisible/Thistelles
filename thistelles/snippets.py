@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import sqlite3
-import string
 
 logger = logging.getLogger(__name__)
 
@@ -19,14 +18,20 @@ SNIPPETS_DB = os.path.join(DATA_DIR, "snippets.db")
 
 _MIGRATED_KEY = "migrated_md"
 
-_TOKEN_CHARS = set(string.ascii_letters + string.digits + "_-")
-_TOKEN_BODY = r"[A-Za-z0-9_-]{1,32}"
-# 记号：半角 ; 加 1~32 个字母/数字/_/-，前面是开头或空白，正好结束在光标处。
-_TOKEN_RE = re.compile(r"(?<![^\s])(;" + _TOKEN_BODY + r")\Z")
-# 一整个记号（存进库的形状）：半角 ; 加 1~32 个字母/数字/_/-。
-_TOKEN_FULL_RE = re.compile(r";" + _TOKEN_BODY + r"\Z")
+_SEMICOLONS = (";", "；")
+_TOKEN_MAX = 32
+
+
+def _is_body_char(ch: str) -> bool:
+    """记号正文允许的字符：非空白，且不是半角/全角分号。"""
+    return bool(ch) and not ch.isspace() and ch not in _SEMICOLONS
+
+
+# 记号：半角/全角分号 + 1~32 个非空白、非分号字符，前面是开头或空白，正好结束在光标处。
+_TOKEN_BODY = r"[^\s;；]{1,32}"
+_TOKEN_RE = re.compile(r"(?<![^\s])([;；]" + _TOKEN_BODY + r")\Z")
 # 一行：可选列表符号 + 记号 + 箭头（→ 或 ->）+ 正文。
-_LINE_RE = re.compile(r"^(?:[-*+]\s+)?(;" + _TOKEN_BODY + r")\s*(?:→|->)\s*(.*)$")
+_LINE_RE = re.compile(r"^(?:[-*+]\s+)?([;；]" + _TOKEN_BODY + r")\s*(?:→|->)\s*(.*)$")
 
 
 def _unescape(body: str) -> str:
@@ -98,8 +103,8 @@ def parse_snippets(md_text: str) -> dict[str, str]:
         m = _LINE_RE.match(s)
         if not m:
             continue
-        token = m.group(1)
-        if token in table:
+        token = normalize_token(m.group(1))
+        if token is None or token in table:
             continue
         body = m.group(2).strip()
         text, _ = _cursor_split(_unescape(body))
@@ -123,7 +128,7 @@ def find_token(text: str, cursor: int) -> tuple[int, str] | None:
         return None
     if cursor < 0 or cursor > len(text):
         return None
-    if cursor < len(text) and text[cursor] in _TOKEN_CHARS:
+    if cursor < len(text) and (text[cursor] in _SEMICOLONS or _is_body_char(text[cursor])):
         return None
     m = _TOKEN_RE.search(text[:cursor])
     if m is None:
@@ -135,12 +140,13 @@ def expand_at(text: str, cursor: int, table: dict[str, str]) -> tuple[str, int] 
     """把光标前那一个记号换成模板，返回 (新全文, 新光标)；不命中返回 None。
 
     新光标 = 记号起点 + 模板光标偏移。只替换这一个记号，模板里再出现别的记号不连环展开。
+    全角分号按半角记号去查库。
     """
     found = find_token(text, cursor)
     if found is None:
         return None
     start, token = found
-    template = table.get(token)
+    template = table.get(normalize_token(token) or token)
     if template is None:
         return None
     replacement, offset = _cursor_split(_unescape(template))
@@ -150,6 +156,62 @@ def expand_at(text: str, cursor: int, table: dict[str, str]) -> tuple[str, int] 
     return new_text, start + offset
 
 
+SNIPPET_CAP = 3
+_MATCH_MAX = 40
+
+
+def expand_template(template: str) -> tuple[str, int]:
+    """模板 → (正文, 光标偏移)：处理 |、||、\\n、\\\\；没有 | 时光标在末尾。"""
+    return _cursor_split(_unescape(template or ""))
+
+
+def _row(token: str, template: str) -> dict:
+    text, _ = expand_template(template)
+    return {"kind": "snippet", "text": text, "token": token, "ripe": False}
+
+
+def _query(draft: str) -> tuple[str, bool]:
+    """返回 (归一化后的查询, 是否应匹配片段)。
+
+    换行或去掉空白后超过 40 字，用户正在写正文，不拿来做筛选。
+    """
+    raw = draft or ""
+    if "\n" in raw:
+        return "", False
+    compact = "".join(raw.split())
+    if len(compact) > _MATCH_MAX:
+        return "", False
+    if compact[:1] in _SEMICOLONS:
+        compact = compact[1:]
+    return compact.casefold(), True
+
+
+def match_rows(draft: str, table: dict[str, str], limit: int = SNIPPET_CAP) -> list[dict]:
+    """面板里的片段行：纯函数，不碰 AppKit。
+
+    输入为空：按记号排出前 limit 条。否则拿单行、40 字以内的这段去匹配
+    （比较前去掉开头的一个分号），记号正文或片段正文包含这段就算命中。
+    行的 text 是展开后要放进输入框的正文，token 是库存的记号。
+    """
+    if not table:
+        return []
+    items = sorted(table.items())
+    query, should = _query(draft)
+    if not should:
+        return []
+    if not query:
+        return [_row(token, body) for token, body in items[:limit]]
+    rows = []
+    for token, body in items:
+        hay_tokens = (token.casefold(), token.lstrip(";").casefold())
+        hay_body = body.casefold()
+        if any(query in h for h in hay_tokens) or query in hay_body:
+            rows.append(_row(token, body))
+            if len(rows) >= limit:
+                break
+    return rows
+
+
 # ── sqlite 存储 ──────────────────────────────────────────────────
 # 列表、添加、修改、删除都是纯函数加 sqlite，不碰 AppKit，测试可用临时目录。
 
@@ -157,19 +219,22 @@ def expand_at(text: str, cursor: int, table: dict[str, str]) -> tuple[str, int] 
 def normalize_token(raw) -> str | None:
     """把用户填的记号规范成 `;addr`；形状不对返回 None。
 
-    只填 addr 时补一个半角分号；已经带半角分号的不再加。
-    全角分号「；」不是记号，补上分号后形状仍不合法而被拒绝。
+    去首尾空白；开头若是半角 `;` 或全角 `；` 只去掉这一个，存成半角 `;`；
+    没填分号时补一个。正文必须是 1~32 个字符，不能含空白，不能再含分号。
+    汉字、字母、数字、下划线、连字符都可以。
     """
     if raw is None:
         return None
     text = str(raw).strip()
     if not text:
         return None
-    if not text.startswith(";"):
-        text = ";" + text
-    if not _TOKEN_FULL_RE.match(text):
+    if text[0] in _SEMICOLONS:
+        text = text[1:]
+    if not (1 <= len(text) <= _TOKEN_MAX):
         return None
-    return text
+    if any(ch in _SEMICOLONS or ch.isspace() for ch in text):
+        return None
+    return ";" + text
 
 
 def _valid_body(body) -> bool:

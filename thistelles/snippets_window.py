@@ -293,25 +293,38 @@ class SnippetsPanel(NSObject):
         self.window.makeFirstResponder_(self.tokenField)
 
     def savePressed_(self, sender):
+        # 字段编辑器还没提交时 stringValue 拿到的是旧值/空串：先结束编辑再读。
+        if self.window is not None:
+            self.window.endEditingFor_(None)
         token = self.tokenField.stringValue()
         body = str(self.bodyView.string() or "")
-        if snippets.save_snippet(token, body):
-            normalized = snippets.normalize_token(token)
+        normalized = snippets.normalize_token(token)
+        if normalized is None:
+            self._set_status(self.app._tr("snippets_invalid_token"))
+            return
+        if not body.strip():
+            self._set_status(self.app._tr("snippets_invalid_body"))
+            return
+        if snippets.save_snippet(normalized, body):
             self._reload_rows()
             self._select_token(normalized)
             self._set_status(self.app._tr("snippets_saved"))
         else:
-            self._set_status(self.app._tr("snippets_invalid"))
+            self._set_status(self.app._tr("snippets_invalid_token"))
 
     def deletePressed_(self, sender):
-        token = self._selected_token() or self.tokenField.stringValue()
-        if snippets.delete_snippet(token):
+        if self.window is not None:
+            self.window.endEditingFor_(None)
+        token = self._selected_token() or snippets.normalize_token(
+            self.tokenField.stringValue()
+        )
+        if token and snippets.delete_snippet(token):
             self.tokenField.setStringValue_("")
             self.bodyView.setString_("")
             self._reload_rows()
             self._set_status(self.app._tr("snippets_deleted"))
         else:
-            self._set_status(self.app._tr("snippets_invalid"))
+            self._set_status(self.app._tr("snippets_invalid_token"))
 
     def _select_token(self, token):
         if self.table is None or not token:

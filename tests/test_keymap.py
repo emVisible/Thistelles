@@ -198,5 +198,25 @@ class EditActionTest(unittest.TestCase):
         self.assertIsNone(km.edit_action(km.vk_for_char("b")))
 
 
+class SnippetSaveKeyTest(unittest.TestCase):
+    """⌘S 在面板里存片段：只认 ⌘，不叠 ⇧/⌥/⌃。"""
+
+    def test_cmd_s(self):
+        s = km.vk_for_char("s")
+        self.assertTrue(km.is_snippet_save_key(s, cmd=True))
+
+    def test_other_modifiers_block(self):
+        s = km.vk_for_char("s")
+        self.assertFalse(km.is_snippet_save_key(s, cmd=True, shift=True))
+        self.assertFalse(km.is_snippet_save_key(s, cmd=True, alt=True))
+        self.assertFalse(km.is_snippet_save_key(s, cmd=True, ctrl=True))
+
+    def test_without_cmd_or_other_key(self):
+        s = km.vk_for_char("s")
+        self.assertFalse(km.is_snippet_save_key(s))
+        self.assertFalse(km.is_snippet_save_key(km.vk_for_char("c"), cmd=True))
+        self.assertFalse(km.is_snippet_save_key(None, cmd=True))
+
+
 if __name__ == "__main__":
     unittest.main()

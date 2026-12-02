@@ -74,6 +74,15 @@ def edit_action(keycode, shift=False) -> str | None:
     return _EDIT_ACTIONS.get(code)
 
 
+def is_snippet_save_key(keycode, shift=False, alt=False, ctrl=False, cmd=False) -> bool:
+    """⌘S（且没叠加 ⇧/⌥/⌃）才在面板里存片段。"""
+    try:
+        code = int(keycode)
+    except (TypeError, ValueError):
+        return False
+    return code == CHAR_TO_VK["s"] and cmd and not (shift or alt or ctrl)
+
+
 RETURN_NEWLINE = "newline"
 RETURN_SEND = "send"
 RETURN_IME = "ime"

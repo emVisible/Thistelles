@@ -152,6 +152,10 @@ UI_STRINGS = {
         "snippets_saved": "已保存",
         "snippets_deleted": "已删除",
         "snippets_invalid": "记号或正文无效",
+        "snippets_invalid_body": "正文是空的",
+        "snippets_invalid_token": "记号无效",
+        "dlg_snippet_name": "给这段起个记号",
+        "snippet_saved": "已存成片段",
         "palette": "输入",
         "palette_empty": "先在这里说完。",
         "palette_send": "↩ 送出 · ⇧↩ 换行",
@@ -231,6 +235,10 @@ UI_STRINGS = {
         "snippets_saved": "Saved",
         "snippets_deleted": "Deleted",
         "snippets_invalid": "Invalid token or body",
+        "snippets_invalid_body": "Body is empty",
+        "snippets_invalid_token": "Invalid token",
+        "dlg_snippet_name": "Name this snippet",
+        "snippet_saved": "Saved as snippet",
         "palette": "Compose",
         "palette_empty": "Say it here first.",
         "palette_send": "↩ Send · ⇧↩ Line",
@@ -642,6 +650,10 @@ class VoiceInputApp(rumps.App):
             value = payload.get("value")
             kind = payload.get("kind")
             self._dialog_pending = False
+            if kind == "snippet_save":
+                if self._palette is not None:
+                    self._palette.snippet_saved(value, payload.get("text"))
+                return
             if value is None:
                 return  # 用户取消
             if kind == "history_search":

@@ -56,6 +56,7 @@ from .keymap import (
     RETURN_PICK,
     RETURN_SEND,
     edit_action,
+    is_snippet_save_key,
     nav_key_action,
     return_key_action,
 )
@@ -146,18 +147,40 @@ def _begin_anim(duration, completion=None):
 
 
 def _row_title(row: dict, ink, dim, accent, width):
+    kind = row.get("kind")
+    room = max(18, int((width - 36) / 13))
+    if kind == "snippet":
+        mark = "片段 "
+        label = (row.get("token") or "").lstrip(";")
+        body = (row.get("text") or "").replace("\n", " ")
+        body_room = max(8, room - len(mark) - len(label))
+        if len(body) > body_room:
+            body = body[:body_room] + "…"
+        full = mark + label + "  " + body
+        text = NSMutableAttributedString.alloc().initWithString_(full)
+        text.setAttributes_range_(
+            {"NSFont": NSFont.systemFontOfSize_(13), "NSColor": dim},
+            (0, len(full)),
+        )
+        text.setAttributes_range_(
+            {
+                "NSFont": NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5),
+                "NSColor": accent,
+            },
+            (0, len(mark) + len(label)),
+        )
+        return text
     count = f"×{int(row.get('count') or 0)}  "
-    mark = "刺 " if row.get("kind") == "thorn" else ""
+    mark = "刺 " if kind == "thorn" else ""
     app = row.get("app_name") or ""
     app = f"{app}  " if app else ""
     body = (row.get("text") or "").replace("\n", " ")
-    room = max(18, int((width - 36) / 13))
     prefix = len(mark) + len(count) + len(app)
     if len(body) > max(8, room - prefix):
         body = body[: max(8, room - prefix)] + "…"
     full = mark + count + app + body
     text = NSMutableAttributedString.alloc().initWithString_(full)
-    tone = ink if row.get("kind") == "thorn" else dim
+    tone = ink if kind == "thorn" else dim
     text.setAttributes_range_(
         {"NSFont": NSFont.systemFontOfSize_(13), "NSColor": tone},
         (0, len(full)),
@@ -273,8 +296,21 @@ class SlipText(NSTextView):
     def performKeyEquivalent_(self, event):
         flags = int(event.modifierFlags())
         cmd = bool(flags & FLAG_CMD)
+        ctrl = bool(flags & FLAG_CTRL)
+        alt = bool(flags & FLAG_ALT)
+        owner = self.palette
+        # ⌘S：把当前输入框存成片段。只由面板认领，不占复制/粘贴/撤销。
+        if owner is not None and is_snippet_save_key(
+            int(event.keyCode()),
+            shift=bool(flags & FLAG_SHIFT),
+            alt=alt,
+            ctrl=ctrl,
+            cmd=cmd,
+        ):
+            if owner._save_snippet_request():
+                return True
         # 只认 ⌘（可以叠 ⇧）。⌃/⌥ 一起按下时不抢，交给 super。
-        if cmd and not (flags & (FLAG_CTRL | FLAG_ALT)):
+        if cmd and not (ctrl or alt):
             action = edit_action(int(event.keyCode()), shift=bool(flags & FLAG_SHIFT))
             if action is not None and self._run_edit(action):
                 return True
@@ -309,6 +345,7 @@ class Palette(NSObject):
         self._watching = False
         self._placeholder = ""
         self._suffix = ""
+        self._hint = ""
         self._promoted = False
         self._mute = False
         self._pick = None
@@ -465,6 +502,10 @@ class Palette(NSObject):
         cmd = bool(flags & FLAG_CMD)
         shift = bool(flags & FLAG_SHIFT)
         alt = bool(flags & FLAG_ALT)
+        if is_snippet_save_key(
+            code, shift=shift, alt=alt, ctrl=bool(flags & FLAG_CTRL), cmd=cmd
+        ):
+            return self._save_snippet_request()
         if code == _ESCAPE:
             self.close()
             return True
@@ -653,6 +694,7 @@ class Palette(NSObject):
         if self.slip is not None and self.slip.hasMarkedText():
             return
         self._pick = None
+        self._hint = ""
         self._refresh_rows()
 
     def _keep_line_height(self):
@@ -680,8 +722,8 @@ class Palette(NSObject):
         idx = int(sender.tag())
         if not (0 <= idx < len(self._rows)):
             return
-        self._pick = None
-        self._set_text(self._rows[idx]["text"])
+        self._pick = idx
+        self._take_pick()
         self._focus_slip()
 
     def ripenPressed_(self, sender):
@@ -886,6 +928,7 @@ class Palette(NSObject):
     def _set_text(self, text):
         if self.slip is None:
             return
+        self._hint = ""
         self._mute = True
         try:
             self.slip.setString_(text or "")
@@ -914,7 +957,7 @@ class Palette(NSObject):
             key = "palette_tab"
         else:
             key = "palette_send"
-        self.hintLabel.setStringValue_(self.app._tr(key))
+        self.hintLabel.setStringValue_(self._hint or self.app._tr(key))
         self._placeholder = self.app._tr("palette_empty")
 
     def _mode_text(self) -> str:
@@ -939,7 +982,10 @@ class Palette(NSObject):
         if self.listView is None:
             return
         plain = self._plain()
-        self._rows = pipe.suggest(plain, self._target[1] if self._target else "")
+        snips = snippets.match_rows(plain, snippets.load_snippets())
+        self._rows = (snips + pipe.suggest(plain, self._target[1] if self._target else ""))[
+            :pipe.ROW_CAP
+        ]
         self._suffix = self._completion_suffix(plain)
         if self._pick is not None and not (0 <= self._pick < len(self._rows)):
             self._pick = None
@@ -1006,9 +1052,78 @@ class Palette(NSObject):
     def _take_pick(self):
         if self._pick is None or not (0 <= self._pick < len(self._rows)):
             return
-        text = self._rows[self._pick]["text"]
+        row = self._rows[self._pick]
         self._pick = None
-        self._set_text(text)
+        if row.get("kind") == "snippet":
+            self._pick_snippet(row)
+            return
+        self._set_text(row["text"])
+
+    def _pick_snippet(self, row):
+        """选中片段行：展开正文放进输入框，光标落在模板的 | 上。
+
+        用文本视图自己的替换（包在 _mute 里），一次撤销回到选中前的草稿；
+        不调用 _set_text——它会把光标甩到末尾并清掉撤销。
+        """
+        slip = self.slip
+        if slip is None:
+            return
+        token = row.get("token")
+        template = snippets.load_snippets().get(token)
+        if template is None:
+            self._set_text(row.get("text") or "")
+            return
+        text, cursor = snippets.expand_template(template)
+        n = len(self._plain())
+        rng = (0, n)
+        if not slip.shouldChangeTextInRange_replacementString_(rng, text):
+            return
+        self._mute = True
+        try:
+            storage = slip.textStorage()
+            if storage is not None:
+                storage.replaceCharactersInRange_withString_(rng, text)
+                if int(storage.length()) > 0:
+                    storage.setAttributes_range_(self._typing, (0, int(storage.length())))
+            slip.setTypingAttributes_(self._typing)
+            slip.didChangeText()
+            slip.setSelectedRange_((cursor, 0))
+            slip.scrollRangeToVisible_((cursor, 0))
+        finally:
+            self._mute = False
+        self._refresh_rows()
+        self._focus_slip()
+
+    def _save_snippet_request(self):
+        """⌘S：把当前输入框存成片段。输入法未上屏、输入框只有空白时不响应。"""
+        if self.slip is None:
+            return False
+        if self.slip.hasMarkedText():
+            return False
+        snapshot = self._plain()
+        if not snapshot.strip():
+            return False
+        self.app._prompt_text_async(
+            self.app._tr("dlg_snippet_name"), "snippet_save", {"text": snapshot}
+        )
+        return True
+
+    def snippet_saved(self, value, snapshot):
+        """命名对话框回来：None 是取消；否则把开框时的快照正文存进片段库。"""
+        if value is None:
+            return
+        body = (snapshot or "").strip()
+        if not body:
+            return
+        token = snippets.normalize_token(value)
+        if token is None:
+            self._hint = self.app._tr("snippet_invalid_token")
+        elif snippets.save_snippet(token, body):
+            self._hint = self.app._tr("snippet_saved")
+        else:
+            self._hint = self.app._tr("snippet_invalid_token")
+        self._refresh_rows()
+        self._focus_slip()
 
     def _capture_target(self):
         bundle, name = front_app()
