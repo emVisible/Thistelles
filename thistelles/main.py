@@ -141,6 +141,17 @@ UI_STRINGS = {
         "clear_history": "清空历史",
         "quit": "退出",
         "settings_open": "设置",
+        "snippets_open": "片段…",
+        "snippets_title": "片段",
+        "snippets_hint": "记号后面在面板里按空格就会换成正文；正文里的 | 是光标。保存后下一次按空格即生效，无需重启。",
+        "snippets_token_label": "记号（只填 addr 会自动存成 ;addr）",
+        "snippets_body_label": "正文",
+        "snippets_new": "新建",
+        "snippets_save": "保存",
+        "snippets_delete": "删除选中",
+        "snippets_saved": "已保存",
+        "snippets_deleted": "已删除",
+        "snippets_invalid": "记号或正文无效",
         "palette": "输入",
         "palette_empty": "先在这里说完。",
         "palette_send": "↩ 送出 · ⇧↩ 换行",
@@ -209,6 +220,17 @@ UI_STRINGS = {
         "clear_history": "Clear History",
         "quit": "Quit",
         "settings_open": "Settings",
+        "snippets_open": "Snippets…",
+        "snippets_title": "Snippets",
+        "snippets_hint": "Type a token in the panel and press Space to drop in the body; | in the body is the cursor. Saved snippets work on the next Space, no restart.",
+        "snippets_token_label": "Token (bare addr is saved as ;addr)",
+        "snippets_body_label": "Body",
+        "snippets_new": "New",
+        "snippets_save": "Save",
+        "snippets_delete": "Delete Selected",
+        "snippets_saved": "Saved",
+        "snippets_deleted": "Deleted",
+        "snippets_invalid": "Invalid token or body",
         "palette": "Compose",
         "palette_empty": "Say it here first.",
         "palette_send": "↩ Send · ⇧↩ Line",
@@ -292,6 +314,9 @@ class VoiceInputApp(rumps.App):
         self._settings_item = rumps.MenuItem(self._tr("settings_open"))
         self._settings_item.set_callback(lambda _: self.open_settings())
 
+        self._snippets_item = rumps.MenuItem(self._tr("snippets_open"))
+        self._snippets_item.set_callback(lambda _: self.open_snippets())
+
         self._profile_export_item = rumps.MenuItem(self._tr("profile_export"))
         self._profile_export_item.set_callback(self._on_profile_export)
         self._profile_import_item = rumps.MenuItem(self._tr("profile_import"))
@@ -303,6 +328,7 @@ class VoiceInputApp(rumps.App):
             None,
             self._history_menu,
             self._settings_item,
+            self._snippets_item,
             None,
             self._profile_export_item,
             self._profile_import_item,
@@ -415,6 +441,11 @@ class VoiceInputApp(rumps.App):
         from . import settings_window
 
         settings_window.show_settings(self)
+
+    def open_snippets(self):
+        from . import snippets_window
+
+        snippets_window.show_snippets(self)
 
     def _tr(self, key: str) -> str:
         # 界面显示语言（ui_language）与识别语言（language）相互独立
@@ -1232,6 +1263,7 @@ class VoiceInputApp(rumps.App):
         self._refresh_toggle_title()
         self._palette_item.title = self._tr("palette")
         self._settings_item.title = self._tr("settings_open")
+        self._snippets_item.title = self._tr("snippets_open")
         self._history_menu.title = self._tr("history")
         self._history_search_item.title = self._tr("history_search")
         self._history_export_item.title = self._tr("history_export")

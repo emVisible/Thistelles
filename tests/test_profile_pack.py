@@ -15,22 +15,26 @@ class ProfilePackTest(unittest.TestCase):
         os.makedirs(self.dst)
 
     def _write(self, name, text):
-        with open(os.path.join(self.src, name), "w", encoding="utf-8") as f:
+        mode = "wb" if isinstance(text, bytes) else "w"
+        kwargs = {} if isinstance(text, bytes) else {"encoding": "utf-8"}
+        with open(os.path.join(self.src, name), mode, **kwargs) as f:
             f.write(text)
 
-    def _write_all(self):
-        for i, name in enumerate(pack.ALLOWED_FILES):
-            self._write(name, f"content-{i}-{name}")
+    def _write_all(self, names=None):
+        for name in names or pack.ALLOWED_FILES:
+            self._write(name, f"content-{pack.ALLOWED_FILES.index(name)}-{name}")
 
-    def test_roundtrip_all_six(self):
-        self._write_all()
+    def test_roundtrip_all(self):
+        # snippets.md 是旧格式，导入时并进库、不落盘；其余文件原样往返。
+        files = [n for n in pack.ALLOWED_FILES if n != "snippets.md"]
+        self._write_all(files)
         zip_path = os.path.join(self._tmp, "backup.zip")
         exported = pack.export_zip(zip_path, data_dir=self.src)
-        self.assertEqual(sorted(exported), sorted(pack.ALLOWED_FILES))
+        self.assertEqual(sorted(exported), sorted(files))
 
         imported = pack.import_zip(zip_path, data_dir=self.dst)
-        self.assertEqual(sorted(imported), sorted(pack.ALLOWED_FILES))
-        for name in pack.ALLOWED_FILES:
+        self.assertEqual(sorted(imported), sorted(files))
+        for name in files:
             with open(os.path.join(self.dst, name), encoding="utf-8") as f:
                 self.assertEqual(
                     f.read(), f"content-{pack.ALLOWED_FILES.index(name)}-{name}"
@@ -39,12 +43,12 @@ class ProfilePackTest(unittest.TestCase):
     def test_export_skips_non_allowed_files(self):
         self._write("config.json", "cfg")
         self._write("app.log", "noise")
-        self._write("snippets.md", "snip")
+        self._write("snippets.db", b"db-bytes")
         zip_path = os.path.join(self._tmp, "backup.zip")
         exported = pack.export_zip(zip_path, data_dir=self.src)
-        self.assertEqual(sorted(exported), ["config.json", "snippets.md"])
+        self.assertEqual(sorted(exported), ["config.json", "snippets.db"])
         with zipfile.ZipFile(zip_path) as zf:
-            self.assertEqual(sorted(zf.namelist()), ["config.json", "snippets.md"])
+            self.assertEqual(sorted(zf.namelist()), ["config.json", "snippets.db"])
 
     def test_missing_files_are_not_deleted(self):
         self._write("config.json", "new-config")
@@ -97,6 +101,54 @@ class ProfilePackTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.dst)), before)
         with open(os.path.join(self.dst, "config.json"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "untouched")
+
+    def test_export_includes_snippets_db(self):
+        from thistelles import snippets
+
+        db_src = os.path.join(self.src, "snippets.db")
+        snippets.save_snippet(";addr", "北京", db_path=db_src)
+        self._write("config.json", "cfg")
+        zip_path = os.path.join(self._tmp, "backup.zip")
+        exported = pack.export_zip(zip_path, data_dir=self.src)
+        self.assertIn("snippets.db", exported)
+
+    def test_import_db_overwrites_local(self):
+        from thistelles import snippets
+
+        db_src = os.path.join(self.src, "snippets.db")
+        snippets.save_snippet(";addr", "北京", db_path=db_src)
+        with open(os.path.join(self.dst, "snippets.db"), "wb") as f:
+            f.write(b"stale")
+        zip_path = os.path.join(self._tmp, "backup.zip")
+        pack.export_zip(zip_path, data_dir=self.src)
+
+        imported = pack.import_zip(zip_path, data_dir=self.dst)
+        self.assertIn("snippets.db", imported)
+        table = snippets.all_snippets(os.path.join(self.dst, "snippets.db"))
+        self.assertEqual(table, {";addr": "北京"})
+
+    def test_import_md_only_imports_into_db_not_disk(self):
+        from thistelles import snippets
+
+        zip_path = os.path.join(self._tmp, "legacy.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("snippets.md", "- ;addr → 北京\n")
+            zf.writestr("config.json", "cfg")
+            zf.writestr("keep.json", "should-not-land")
+
+        imported = pack.import_zip(zip_path, data_dir=self.dst)
+        self.assertIn("snippets.md", imported)
+        self.assertIn("config.json", imported)
+        # md 不被写回磁盘
+        self.assertFalse(os.path.exists(os.path.join(self.dst, "snippets.md")))
+        # 条目进了库
+        table = snippets.all_snippets(os.path.join(self.dst, "snippets.db"))
+        self.assertEqual(table, {";addr": "北京"})
+        # 其它文件照常导入
+        with open(os.path.join(self.dst, "config.json"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "cfg")
+        # zip 里不允许的文件不落地
+        self.assertFalse(os.path.exists(os.path.join(self.dst, "keep.json")))
 
 
 class AppIconPathTest(unittest.TestCase):
