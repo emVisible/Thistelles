@@ -50,6 +50,13 @@ def _label(text):
     return tf
 
 
+def _new_button(title, x, y, width):
+    b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, 28))
+    b.setTitle_(title)
+    b.setBezelStyle_(1)  # rounded
+    return b
+
+
 class SnippetsPanel(NSObject):
     """片段窗口控制器：持有窗口与控件引用。"""
 
@@ -75,7 +82,7 @@ class SnippetsPanel(NSObject):
         self._activate_app()
         if self.window is not None:
             self.window.makeKeyAndOrderFront_(None)
-            self._reload()
+            self._reload_rows()
             return
         win = self._build_window()
         win.setReleasedWhenClosed_(False)
@@ -83,7 +90,7 @@ class SnippetsPanel(NSObject):
         win.setDelegate_(self)
         win.center()
         self.window = win
-        self._reload()
+        self._reload_rows()
         win.makeKeyAndOrderFront_(None)
 
     def windowWillClose_(self, notification):
@@ -227,11 +234,11 @@ class SnippetsPanel(NSObject):
         content.addSubview_(self.statusLabel)
 
         btn_y = 18
-        new_btn = self._button(self.app._tr("snippets_new"), w - pad - 300, btn_y, 90)
+        new_btn = _new_button(self.app._tr("snippets_new"), w - pad - 300, btn_y, 90)
         new_btn.setAction_("newPressed:")
-        delete_btn = self._button(self.app._tr("snippets_delete"), w - pad - 200, btn_y, 90)
+        delete_btn = _new_button(self.app._tr("snippets_delete"), w - pad - 200, btn_y, 90)
         delete_btn.setAction_("deletePressed:")
-        save_btn = self._button(self.app._tr("snippets_save"), w - pad - 100, btn_y, 90)
+        save_btn = _new_button(self.app._tr("snippets_save"), w - pad - 100, btn_y, 90)
         save_btn.setAction_("savePressed:")
         for b in (new_btn, delete_btn, save_btn):
             b.setTarget_(self)
@@ -239,15 +246,9 @@ class SnippetsPanel(NSObject):
 
         return win
 
-    def _button(self, title, x, y, width):
-        b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, 28))
-        b.setTitle_(title)
-        b.setBezelStyle_(1)
-        return b
-
     # ── 数据 ─────────────────────────────────────────────────────
 
-    def _reload(self):
+    def _reload_rows(self):
         table = snippets.all_snippets()
         self._tokens = sorted(table)
         if self.table is not None:
@@ -296,8 +297,8 @@ class SnippetsPanel(NSObject):
         body = str(self.bodyView.string() or "")
         if snippets.save_snippet(token, body):
             normalized = snippets.normalize_token(token)
-            self._reload()
-            self._select(normalized)
+            self._reload_rows()
+            self._select_token(normalized)
             self._set_status(self.app._tr("snippets_saved"))
         else:
             self._set_status(self.app._tr("snippets_invalid"))
@@ -307,12 +308,12 @@ class SnippetsPanel(NSObject):
         if snippets.delete_snippet(token):
             self.tokenField.setStringValue_("")
             self.bodyView.setString_("")
-            self._reload()
+            self._reload_rows()
             self._set_status(self.app._tr("snippets_deleted"))
         else:
             self._set_status(self.app._tr("snippets_invalid"))
 
-    def _select(self, token):
+    def _select_token(self, token):
         if self.table is None or not token:
             return
         try:

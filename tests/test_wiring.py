@@ -17,6 +17,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAIN = ROOT / "thistelles" / "main.py"
 SETTINGS = ROOT / "thistelles" / "settings_window.py"
+SNIPPETS_WINDOW = ROOT / "thistelles" / "snippets_window.py"
 
 
 def _tree(path):
@@ -154,6 +155,68 @@ class SelectorWiringTest(unittest.TestCase):
     def test_actions_have_methods(self):
         tree = _tree(SETTINGS)
         methods = _class_methods(tree, "SettingsPanel")
+        used = set()
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "setAction_"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+            ):
+                sel = node.args[0].value
+                used.add(sel[:-1] + "_" if sel.endswith(":") else sel)
+        missing = used - methods
+        self.assertEqual(missing, set(), f"选择器缺少对应方法: {missing}")
+
+
+def _default_selector(name):
+    """PyObjC 的 default_selector 规则：能当 ObjC 选择器的返回名字，否则 None。"""
+    if name.startswith("__") and name.endswith("__"):
+        return None
+    if "_" in name[1:] and not name.endswith("_"):
+        return None
+    return name.replace("_", ":")
+
+
+class SnippetsPanelSelectorTest(unittest.TestCase):
+    """事故：NSObject 子类里 `_reload` / `_select` 这类单下划线方法被当成
+    ObjC 选择器，参数个数对不上 → 类定义直接抛 BadPrototypeError。"""
+
+    def setUp(self):
+        tree = _tree(SNIPPETS_WINDOW)
+        self.cls = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ClassDef) and n.name == "SnippetsPanel"
+        )
+
+    def test_private_helpers_do_not_become_selectors(self):
+        for fn in self.cls.body:
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            sel = _default_selector(fn.name)
+            if sel is None:
+                continue
+            # 能成选择器就当 ObjC 方法：冒号个数必须与位置参数（去掉 self）一致
+            argcount = sel.count(":")
+            pos = len(fn.args.args) - 1
+            has_var = fn.args.vararg is not None
+            if has_var:
+                continue
+            self.assertEqual(
+                pos,
+                argcount,
+                f"{fn.name} 会被当成选择器 {sel}（需要 {argcount} 参数，实际 {pos}）",
+            )
+
+    def test_actions_have_methods(self):
+        methods = {
+            fn.name
+            for fn in self.cls.body
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        tree = _tree(SNIPPETS_WINDOW)
         used = set()
         for node in ast.walk(tree):
             if (
