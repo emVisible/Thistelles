@@ -350,6 +350,8 @@ class Palette(NSObject):
         self._mute = False
         self._pick = None
         self._rows = []
+        self._snippet_edit = False
+        self._editing_token = None
         self._return_held = False
         self._target = ("", "")
         self._target_pid = 0
@@ -371,6 +373,18 @@ class Palette(NSObject):
 
     def is_open(self):
         return bool(self._open)
+
+    def begin_snippet_edit(self):
+        """在当前面板里改片段。已经写着的字留着，当作正文。"""
+        self._snippet_edit = True
+        self._editing_token = None
+        self._hint = ""
+        if self._open:
+            self._refresh_header()
+            self._refresh_rows()
+            self._focus_slip()
+            return
+        self.show()
 
     def toggle(self):
         if self._open:
@@ -428,6 +442,8 @@ class Palette(NSObject):
     def _shut_down(self, restore):
         was = self._open
         self._open = False
+        self._snippet_edit = False
+        self._editing_token = None
         self._cancel_return_hold()
         self.app._slip_open = False
         if restore and was:
@@ -951,7 +967,9 @@ class Palette(NSObject):
         if name:
             left = f"{left} · {name}"
         self.modeLabel.setStringValue_(left)
-        if self._pick is not None:
+        if self._snippet_edit:
+            key = "palette_snippet_bound" if self._editing_token else "palette_snippet_edit"
+        elif self._pick is not None:
             key = "palette_fill"
         elif self._suffix:
             key = "palette_tab"
@@ -982,10 +1000,24 @@ class Palette(NSObject):
         if self.listView is None:
             return
         plain = self._plain()
-        snips = snippets.match_rows(plain, snippets.load_snippets())
-        self._rows = (snips + pipe.suggest(plain, self._target[1] if self._target else ""))[
-            :pipe.ROW_CAP
-        ]
+        table = snippets.load_snippets()
+        if self._snippet_edit:
+            # 正文可能很长，不能拿它当搜索词。列表只用来选要改的那一条。
+            rows = snippets.match_rows("", table, limit=_LIST_CAP)
+            token = self._editing_token
+            if token and all(row.get("token") != token for row in rows):
+                hit = [
+                    row for row in snippets.match_rows(token.lstrip(";"), table, limit=4)
+                    if row.get("token") == token
+                ]
+                if hit:
+                    rows = hit + rows[: _LIST_CAP - 1]
+            self._rows = rows
+        else:
+            snips = snippets.match_rows(plain, table)
+            self._rows = (snips + pipe.suggest(plain, self._target[1] if self._target else ""))[
+                :pipe.ROW_CAP
+            ]
         self._suffix = self._completion_suffix(plain)
         if self._pick is not None and not (0 <= self._pick < len(self._rows)):
             self._pick = None
@@ -998,7 +1030,8 @@ class Palette(NSObject):
             if y < 0:
                 break
             ripe = bool(row.get("ripe")) and row.get("kind") != "thorn"
-            btn_w = width - (88 if ripe else 0)
+            can_delete = self._snippet_edit and row.get("kind") == "snippet"
+            btn_w = width - (88 if ripe else 72 if can_delete else 0)
             btn = NSButton.alloc().initWithFrame_(NSMakeRect(0, y, btn_w, row_h - 2))
             btn.setBordered_(False)
             btn.setAlignment_(NSTextAlignmentLeft)
@@ -1036,6 +1069,26 @@ class Palette(NSObject):
                 thorn.setTag_(i)
                 thorn.setRefusesFirstResponder_(True)
                 self.listView.addSubview_(thorn)
+            elif can_delete:
+                delete = NSButton.alloc().initWithFrame_(NSMakeRect(width - 68, y + 4, 64, 24))
+                delete.setBordered_(False)
+                delete.setAlignment_(NSTextAlignmentRight)
+                title = NSMutableAttributedString.alloc().initWithString_(
+                    self.app._tr("palette_snippet_delete")
+                )
+                title.setAttributes_range_(
+                    {
+                        "NSFont": NSFont.systemFontOfSize_(12),
+                        "NSColor": self._dim,
+                    },
+                    (0, len(self.app._tr("palette_snippet_delete"))),
+                )
+                delete.setAttributedTitle_(title)
+                delete.setTarget_(self)
+                delete.setAction_("snippetDeletePressed:")
+                delete.setTag_(i)
+                delete.setRefusesFirstResponder_(True)
+                self.listView.addSubview_(delete)
             y -= row_h
         self._refresh_header()
         if self.slip is not None:
@@ -1060,11 +1113,15 @@ class Palette(NSObject):
         self._set_text(row["text"])
 
     def _pick_snippet(self, row):
-        """选中片段行：展开正文放进输入框，光标落在模板的 | 上。
+        """平时：展开正文放进输入框，光标落在模板的 | 上。
 
+        片段编辑时不展开，库存原文（含 |）放进当前输入框。
         用文本视图自己的替换（包在 _mute 里），一次撤销回到选中前的草稿；
         不调用 _set_text——它会把光标甩到末尾并清掉撤销。
         """
+        if self._snippet_edit:
+            self._load_snippet_for_edit(row)
+            return
         slip = self.slip
         if slip is None:
             return
@@ -1094,8 +1151,43 @@ class Palette(NSObject):
         self._refresh_rows()
         self._focus_slip()
 
+    def _load_snippet_for_edit(self, row):
+        """把选中片段的库存原文放进当前输入框，| 留在正文里。"""
+        token = row.get("token")
+        template = snippets.load_snippets().get(token)
+        if not token or template is None:
+            return
+        self._editing_token = token
+        self._set_text(template)
+        self._hint = self.app._tr("palette_snippet_bound")
+        self._refresh_header()
+        self._focus_slip()
+
+    def snippetDeletePressed_(self, _sender):
+        token = None
+        try:
+            idx = int(_sender.tag())
+        except Exception:
+            idx = -1
+        if 0 <= idx < len(self._rows):
+            token = self._rows[idx].get("token")
+        token = token or self._editing_token
+        if not token or not snippets.delete_snippet(token):
+            self._hint = self.app._tr("snippets_invalid_token")
+            self._refresh_header()
+            return
+        if self._editing_token == token:
+            self._editing_token = None
+            self._set_text("")
+        self._hint = self.app._tr("snippets_deleted")
+        self._refresh_rows()
+        self._focus_slip()
+
     def _save_snippet_request(self):
-        """⌘S：把当前输入框存成片段。输入法未上屏、输入框只有空白时不响应。"""
+        """⌘S：把当前输入框存成片段。输入法未上屏、输入框只有空白时不响应。
+
+        正在改一条已有片段时，直接覆盖那条，不再问记号。
+        """
         if self.slip is None:
             return False
         if self.slip.hasMarkedText():
@@ -1103,27 +1195,34 @@ class Palette(NSObject):
         snapshot = self._plain()
         if not snapshot.strip():
             return False
+        if self._snippet_edit and self._editing_token:
+            self._write_snippet(self._editing_token, snapshot)
+            return True
         self.app._prompt_text_async(
             self.app._tr("dlg_snippet_name"), "snippet_save", {"text": snapshot}
         )
         return True
 
-    def snippet_saved(self, value, snapshot):
-        """命名对话框回来：None 是取消；否则把开框时的快照正文存进片段库。"""
-        if value is None:
+    def _write_snippet(self, token, body):
+        text = (body or "").strip()
+        if not text:
+            self._hint = self.app._tr("snippets_invalid_body")
+            self._refresh_header()
             return
-        body = (snapshot or "").strip()
-        if not body:
-            return
-        token = snippets.normalize_token(value)
-        if token is None:
-            self._hint = self.app._tr("snippet_invalid_token")
-        elif snippets.save_snippet(token, body):
-            self._hint = self.app._tr("snippet_saved")
+        if snippets.save_snippet(token, text):
+            normalized = snippets.normalize_token(token)
+            self._editing_token = normalized or token
+            self._hint = self.app._tr("snippets_saved")
         else:
             self._hint = self.app._tr("snippet_invalid_token")
         self._refresh_rows()
         self._focus_slip()
+
+    def snippet_saved(self, value, snapshot):
+        """命名对话框回来：None 是取消；否则把开框时的快照正文存进片段库。"""
+        if value is None:
+            return
+        self._write_snippet(value, snapshot)
 
     def _capture_target(self):
         bundle, name = front_app()

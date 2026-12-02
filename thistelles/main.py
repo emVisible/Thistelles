@@ -161,6 +161,9 @@ UI_STRINGS = {
         "palette_send": "↩ 送出 · ⇧↩ 换行",
         "palette_tab": "⇥ 补全 · ↩ 送出",
         "palette_fill": "↩ 填入",
+        "palette_snippet_edit": "⌘S 把这段存成片段",
+        "palette_snippet_bound": "⌘S 保存这条",
+        "palette_snippet_delete": "删除",
         "palette_ripen": "结成一刺",
         "palette_paste": "插入光标",
         "palette_both": "插入并保留",
@@ -244,6 +247,9 @@ UI_STRINGS = {
         "palette_send": "↩ Send · ⇧↩ Line",
         "palette_tab": "⇥ Complete · ↩ Send",
         "palette_fill": "↩ Use",
+        "palette_snippet_edit": "⌘S Save this text",
+        "palette_snippet_bound": "⌘S Save this one",
+        "palette_snippet_delete": "Delete",
         "palette_ripen": "Thorn",
         "palette_paste": "Insert",
         "palette_both": "Insert and keep",
@@ -451,9 +457,18 @@ class VoiceInputApp(rumps.App):
         settings_window.show_settings(self)
 
     def open_snippets(self):
-        from . import snippets_window
+        # 片段就在当前这张输入面板里改，不再另开窗口。
+        try:
+            if self._palette is None:
+                from . import palette
 
-        snippets_window.show_snippets(self)
+                self._palette = palette.Palette.alloc().initWithApp_(self)
+            if self._palette is None:
+                return
+            self._palette.begin_snippet_edit()
+            self._slip_open = bool(self._palette.is_open())
+        except Exception:
+            logger.exception("palette: snippet edit failed")
 
     def _tr(self, key: str) -> str:
         # 界面显示语言（ui_language）与识别语言（language）相互独立

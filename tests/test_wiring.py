@@ -232,5 +232,25 @@ class SnippetsPanelSelectorTest(unittest.TestCase):
         self.assertEqual(missing, set(), f"选择器缺少对应方法: {missing}")
 
 
+class SnippetEditStaysInPalette(unittest.TestCase):
+    """片段编辑走当前输入面板。菜单不能再去开独立窗口。"""
+
+    def test_open_snippets_does_not_build_a_window(self):
+        text = MAIN.read_text(encoding="utf-8")
+        start = text.index("    def open_snippets")
+        end = text.index("\n    def ", start + 1)
+        body = text[start:end]
+        self.assertNotIn("snippets_window", body)
+        self.assertIn("begin_snippet_edit", body)
+
+    def test_palette_edit_keeps_raw_body(self):
+        text = (ROOT / "thistelles" / "palette.py").read_text(encoding="utf-8")
+        start = text.index("    def _load_snippet_for_edit")
+        end = text.index("\n    def ", start + 1)
+        body = text[start:end]
+        self.assertIn("_set_text(template)", body)
+        self.assertNotIn("expand_template", body)
+
+
 if __name__ == "__main__":
     unittest.main()
