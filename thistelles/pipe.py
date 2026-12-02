@@ -12,6 +12,8 @@ import threading
 import unicodedata
 from datetime import datetime
 
+from . import tok
+
 DATA_DIR = os.path.expanduser("~/.voice-input")
 LEDGER_FILE = os.path.join(DATA_DIR, "ledger.json")
 PHRASES_FILE = os.path.join(DATA_DIR, "phrases.json")
@@ -245,36 +247,108 @@ def _suggest(draft: str, front_app: str, entries: list[dict], phrases: list[dict
     return rows[:ROW_CAP]
 
 
-def _suffix_of(text: str, draft: str) -> str | None:
-    if not text or len(text) <= len(draft):
-        return None
-    if text.startswith(draft):
-        return text[len(draft):]
-    if text[: len(draft)].casefold() == draft.casefold():
-        return text[len(draft):]
-    return None
+def _units(text: str) -> list[str]:
+    """和 Tab 接受补全用同一套边界：空白、汉字、标点、英文词/标识符各成一段。
+
+    tok.next_unit 对全角标点（如 `，`）可能不前进；这时把当前字符单独收成
+    一段再继续，保证一定前进。
+    """
+    units: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        end = tok.next_unit(text, i)
+        if end <= i:
+            end = i + 1
+        units.append(text[i:end])
+        i = end
+    return units
+
+
+def _corpus(entries: list[dict], phrases: list[dict]):
+    """产出 (text, age)：age 越小越新。
+
+    账本 insert(0)，列表越靠前越新；短语接在账本后面，比账本旧。
+    同一句既在账本又在短语里时只算账本那一次。
+    """
+    ledger_norms = {normalize(entry.get("text") or "") for entry in entries}
+    age = 0
+    for entry in entries:
+        yield entry.get("text") or "", age
+        age += 1
+    for phrase in phrases:
+        text = phrase.get("text") or ""
+        norm = normalize(text)
+        if norm and norm in ledger_norms:
+            continue
+        yield text, age
+        age += 1
 
 
 def _complete(draft: str, entries: list[dict], phrases: list[dict]) -> str:
-    """正文的续写。只接已经送出过的整段，不另做模型。"""
+    """只预测正文最后一个内容单位的下一段，不另做模型。
+
+    语料按单位切分，统计「上下文 → 下一个单位」一起出现的次数；同一对至少
+    两次才优先，只出现一次时退回下一个单位自己的出现次数（也要至少两次）。
+    正文结尾是半截词就按整段相等去比，不做前缀匹配。
+    """
     if not draft or not draft.strip():
         return ""
+    draft_units = _units(draft)
+    ends_with_space = draft_units[-1].isspace()
+    context = ""
+    for unit in reversed(draft_units):
+        if not unit.isspace():
+            context = unit.casefold()
+            break
+    if not context:
+        return ""
+
+    pairs: dict[tuple[str, str], dict] = {}
+    unigram: dict[str, int] = {}
+    for text, age in _corpus(entries, phrases):
+        prev = None
+        gap = ""
+        for unit in _units(text):
+            if unit.isspace():
+                gap += unit
+                continue
+            key = unit.casefold()
+            unigram[key] = unigram.get(key, 0) + 1
+            if prev is not None:
+                stats = pairs.get((prev, key))
+                if stats is None:
+                    pairs[(prev, key)] = {
+                        "count": 1, "age": age, "sep": gap, "next": unit,
+                    }
+                else:
+                    stats["count"] += 1
+                    # 同一条语料里越靠后的位置越新，用它记下最近的写法
+                    if age <= stats["age"]:
+                        stats["age"] = age
+                        stats["sep"] = gap
+                        stats["next"] = unit
+            prev = key
+            gap = ""
+
     best_rank = None
     best = ""
-    for i, phrase in enumerate(phrases):
-        suffix = _suffix_of(phrase.get("text") or "", draft)
-        if suffix is None:
+    for (prev, key), stats in pairs.items():
+        if prev != context:
             continue
-        rank = (1, int(phrase.get("uses") or 0), -i)
+        count = stats["count"]
+        if count >= 2:
+            score, tier = count, 1
+        else:
+            score = unigram.get(key, 0)
+            if score < 2:
+                continue
+            tier = 0
+        rank = (tier, score, -stats["age"])
         if best_rank is None or rank > best_rank:
-            best_rank, best = rank, suffix
-    for i, entry in enumerate(entries):
-        suffix = _suffix_of(entry.get("text") or "", draft)
-        if suffix is None:
-            continue
-        rank = (0, -i, 0)
-        if best_rank is None or rank > best_rank:
-            best_rank, best = rank, suffix
+            best_rank = rank
+            sep = "" if ends_with_space else stats["sep"]
+            best = sep + stats["next"]
     return best
 
 

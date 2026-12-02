@@ -115,17 +115,57 @@ class PipeTest(unittest.TestCase):
         self.assertLessEqual(len(rows), pipe.ROW_CAP)
         self.assertLessEqual(sum(row["kind"] == "thorn" for row in rows), pipe.THORN_CAP)
 
-    def test_complete_appends_a_sent_prefix(self):
+    def test_complete_predicts_only_the_next_unit(self):
         self.assertEqual(pipe.complete(""), "")
         self.assertEqual(pipe.complete("  "), "")
-        entries = [{"text": "帮我把这段话改短一点"}, {"text": "帮我换个说法"}]
-        phrases = [{"text": "帮我把这段话改短一点，再列三点", "uses": 2}]
+
+        twice = [{"text": "Hello there"}, {"text": "Hello there"}]
+        self.assertEqual(pipe.complete("hello", twice, []), " there")
+        self.assertEqual(pipe.complete("hello ", twice, []), "there")
+        # 只出现一次的搭配不预测
+        self.assertEqual(pipe.complete("hello", twice[:1], []), "")
+
+        sentence = "帮我把这段话改短一点"
+        self.assertEqual(pipe.complete("帮我把这段", [{"text": sentence}], []), "")
+        # 出现两次也只接下一个字，不接整句
+        self.assertEqual(pipe.complete("帮我把这段", [{"text": sentence}] * 2, []), "话")
         self.assertEqual(
-            pipe.complete("帮我把这段", entries, phrases),
-            "话改短一点，再列三点",
+            pipe.complete("帮我把这段话改短一点，再列三点", [{"text": sentence}] * 2, []),
+            "",
         )
-        self.assertEqual(pipe.complete("帮我把这段话改短一点，再列三点", entries, phrases), "")
-        self.assertEqual(pipe.complete("hello", [{"text": "Hello there"}], []), " there")
+
+    def test_complete_ignores_a_half_typed_word(self):
+        twice = [{"text": "Hello there"}, {"text": "Hello there"}]
+        self.assertEqual(pipe.complete("hel", twice, []), "")
+
+    def test_complete_uses_the_next_unit_count_when_the_pair_is_seen_once(self):
+        rare = [{"text": "alpha beta"}]
+        self.assertEqual(pipe.complete("alpha", rare, []), "")
+        common_next = [{"text": "alpha beta"}, {"text": "gamma beta"}]
+        self.assertEqual(pipe.complete("alpha", common_next, []), " beta")
+
+    def test_complete_never_falls_back_to_a_common_character(self):
+        # 「的」在语料里出现两次，但从没跟在「谁」后面：不能因为常见就补出来
+        entries = [{"text": "我的"}, {"text": "你的"}, {"text": "谁"}]
+        self.assertEqual(pipe.complete("谁", entries, []), "")
+
+    def test_complete_prefers_the_more_recent_occurrence_on_a_tie(self):
+        entries = [
+            {"text": "go left"},
+            {"text": "go right"},
+            {"text": "go left"},
+            {"text": "go right"},
+        ]
+        self.assertEqual(pipe.complete("go", entries, []), " left")
+
+    def test_complete_counts_a_phrase_once_when_it_is_also_in_the_ledger(self):
+        entries = [{"text": "Hello there"}]
+        phrases = [{"text": "Hello there", "uses": 5}]
+        self.assertEqual(pipe.complete("hello", entries, phrases), "")
+
+    def test_complete_splits_fullwidth_punctuation_without_looping(self):
+        entries = [{"text": "a，b"}, {"text": "a，b"}]
+        self.assertEqual(pipe.complete("a", entries, []), "，")
 
     def test_export_includes_uses(self):
         self.assertEqual(pipe.export_text(), "")
