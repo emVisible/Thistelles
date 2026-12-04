@@ -213,3 +213,88 @@ class SnippetAsTag(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class TagPreview(unittest.TestCase):
+    """点 tag 看片段原文（S3-T3）。
+
+    为什么需要：tag 在编辑器里只显示展开后的文字，不显示记号。
+    人看到一块紫色底，想知道「这原本是哪条片段」得能点开看。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import snippets
+
+        snippets.save_snippet(";addr", "北京市朝阳区建国路 88 号")
+
+    def _panel_with_tag(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close_tag_preview())
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        p._set_text("地址：;addr")
+        p.slip.setSelectedRange_((len(p._plain()), 0))
+        p._refresh_rows()
+        p._pick = 0
+        p._take_pick()
+        return p
+
+    def test_insert_is_exact(self):
+        """插入结果必须与片段正文一字不差，不能多出尾巴。"""
+        p = self._panel_with_tag()
+        self.assertEqual(p._plain(), "地址：北京市朝阳区建国路 88 号")
+
+    def test_preview_opens_and_closes(self):
+        p = self._panel_with_tag()
+        self.assertIsNone(p._tag_preview)
+        p.show_tag_preview(";addr")
+        self.assertIsNotNone(p._tag_preview, "浮层必须建起来")
+        p.close_tag_preview()
+        self.assertIsNone(p._tag_preview, "必须能关掉")
+
+    def test_esc_closes_preview_before_panel(self):
+        """Esc 先关浮层，面板留着——不能一下把两样都收掉。"""
+        p = self._panel_with_tag()
+        p.show_tag_preview(";addr")
+        self.assertIsNotNone(p._tag_preview)
+        p.handleKey_(_esc_event(p))
+        self.assertIsNone(p._tag_preview)
+        self.assertTrue(p.is_open(), "面板不该被一起关掉")
+
+    def test_preview_unknown_token_does_nothing(self):
+        p = self._panel_with_tag()
+        p.show_tag_preview(";不存在")
+        self.assertIsNone(p._tag_preview)
+
+
+def _esc_event(panel):
+    from AppKit import NSEvent, NSEventTypeKeyDown, NSMakePoint
+
+    win = panel.window
+    return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+        NSEventTypeKeyDown,
+        NSMakePoint(0, 0),
+        0,
+        0,
+        win.windowNumber() if win is not None else 0,
+        None,
+        "\x1b",
+        "\x1b",
+        False,
+        53,
+    )

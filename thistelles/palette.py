@@ -18,6 +18,7 @@ from AppKit import (
     NSFont,
     NSLayoutManager,
     NSMutableParagraphStyle,
+    NSTextStorageEditedCharacters,
     NSMakeRect,
     NSRunningApplication,
     NSScreen,
@@ -358,6 +359,49 @@ class SlipText(NSTextView):
         rect = layout.boundingRectForGlyphRange_inTextContainer_((glyph, 1), container)
         return (origin.x + rect.origin.x + rect.size.width, origin.y + rect.origin.y)
 
+    def mouseDown_(self, event):
+        """点击命中 tag 时弹出片段原文预览。
+
+        为什么放在 mouseDown_ 而不是用 NSLinkAttributeName：链接属性会带来
+        蓝色下划线样式，还会被当成 URL 参与复制与拖拽，副作用太多。
+        这里只做一次位置命中检测——点中了就弹窗，没点中就完全交给
+        NSTextView 走原来的选中与拖动逻辑（不能拦，否则选不了字）。
+        """
+        owner = self.palette
+        if owner is not None and self._tag_at_event(event) is not None:
+            owner.show_tag_preview(self._tag_at_event(event))
+            return
+        objc.super(SlipText, self).mouseDown_(event)
+
+    def _tag_at_event(self, event):
+        """屏幕坐标 → 字符位置 → 该位置的 tag 名字。没命中返回 None。"""
+        storage = self.textStorage()
+        layout = self.layoutManager()
+        container = self.textContainer()
+        if storage is None or layout is None or container is None:
+            return None
+        try:
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            origin = self.textContainerOrigin()
+            in_container = (
+                point.x - origin.x - float(container.lineFragmentPadding()),
+                point.y - origin.y,
+            )
+            index = layout.characterIndexForPoint_inTextContainer_fractionOfDistanceBetweenInsertionPoints_(
+                in_container, container, None
+            )
+        except Exception:
+            return None
+        if not (0 <= index < int(storage.length())):
+            return None
+        try:
+            value, _ = storage.attribute_atIndex_effectiveRange_(
+                self.TT_TAG_NAME, index, None
+            )
+        except Exception:
+            return None
+        return str(value) if value else None
+
     def keyDown_(self, event):
         owner = self.palette
         try:
@@ -447,6 +491,12 @@ class Palette(NSObject):
         self._template = None        # 当前模板的 dict；None = 草稿模式
         self._slots = []             # [(offset, name)]，渲染后的位置
         self._slot_index = 0
+        # 同名插值位联动用：上一次看到的「插值位文字快照」。
+        # 键是名字，值是该名字当前在正文里的文字。编辑后与当前值比对，
+        # 变了就把同名位置一起改写。
+        self._slot_values: dict[str, str] = {}
+        self._tag_preview = None
+        self._syncing = False
         self._template_names = []    # 菜单里列出的模板名
         self._template_pick = None   # 菜单高亮的序号
         self._editing_token = None
@@ -574,6 +624,7 @@ class Palette(NSObject):
         self._open = False
         self._snippet_edit = False
         self._editing_token = None
+        self.close_tag_preview()
         self._cancel_return_hold()
         self.app._slip_open = False
         if restore and was:
@@ -813,6 +864,10 @@ class Palette(NSObject):
         ):
             return self._save_snippet_request()
         if code == _ESCAPE:
+            # 浮层优先：只关预览，面板留着
+            if self._tag_preview is not None:
+                self.close_tag_preview()
+                return True
             self.close()
             return True
         if code in (_DOWN, _UP):
@@ -972,6 +1027,7 @@ class Palette(NSObject):
         self._slots = slots
         self._slot_index = 0
         self._pick = None
+        self._slot_values = {}
         self._goto_slot(0)
         self._refresh_rows()
         self._focus_slip()
@@ -1007,15 +1063,241 @@ class Palette(NSObject):
             return
         offset, name = self._slots[index]
         self._slot_index = index
-        if not name:
-            slip.setSelectedRange_((offset, 0))
-            slip.scrollRangeToVisible_((offset, 0))
+        # 插值位里可能已经填过字（同名联动写进来的）。跳到它**末尾**，
+        # 而不是起点——停在起点的话继续打字会插到已有内容前面，
+        # 手感是错的。没有内容时 offset 与末尾是同一个位置。
+        end = offset + self._slot_content_length(index)
+        slip.setSelectedRange_((end, 0))
+        slip.scrollRangeToVisible_((end, 0))
+
+    # ── 同名插值位联动 ────────────────────────────────────────
+    #
+    # 模板里写两次 {who}，改一处另一处跟着变（VS Code 的 $1 语义）。
+    #
+    # 关键事实：**插值位是位置，不是区间**。骨架文字是连续排布的
+    # （"开始：" 紧接 "\n中间："），插值位是它们之间的零宽点。
+    # 所以不能靠「骨架之间有没有空隙」去反推——永远测不出来。
+    #
+    # 可靠做法是精确跟踪偏移：NSTextStorage 的编辑回调会给出
+    # editedRange 与 changeInLength，据此可以把每个插值位平移到位。
+    # 自己算位置而不是反复搜索，才不会在多次编辑后漂。
+
+    def slot_offsets(self) -> list[int]:
+        """当前各插值位的字符偏移，与 self._slots 顺序一致。"""
+        if self._template is None or not self._slots:
+            return []
+        return [int(off) for off, _name in self._slots]
+
+    def track_edit(self, location: int, removed: int, inserted: int):
+        """按一次编辑平移所有插值位。由 NSTextStorage 回调驱动。
+
+        逐个比较，三种情况必须分开（混在一起一定算错）：
+
+        - 编辑**严格在插值位之前**：平移 inserted - removed
+        - 编辑**恰好发生在插值位上**（location == offset）：
+          插值位不动。这时输入的字就是**填进**这个插值位的，
+          起点当然还是原处。这一条最容易写错——把「编辑点等于插值位」
+          当成「编辑在它之前」，每敲一个字插值位就往后跑一个字，
+          于是后面的同名联动永远找不到正确位置。
+        - 编辑**跨越**插值位：它被抹掉，落到编辑起点
+
+        返回被编辑的那个插值位的序号（没命中返回 None）。用**旧位置**判定，
+        因为调用方要靠它定位「改的是哪一处」。
+        """
+        if self._template is None or not self._slots:
+            return None
+        location = int(location)
+        delta = int(inserted) - int(removed)
+        end_of_removal = location + int(removed)
+        old = self._slots
+
+        # 用旧位置定位：取起点不大于 location 的最后一处。
+        #
+        # 找不到（编辑在第一处之前）时**不能提前返回**——位置照样要平移，
+        # 只是没有「被编辑的插值位」可回报。早先在这里 return None，
+        # 结果在正文开头插入内容时插值位全部不后移，后续编辑全错位。
+        hit = None
+        for index, (offset, _name) in enumerate(old):
+            if int(offset) <= location:
+                hit = index
+            else:
+                break
+
+        out = []
+        for offset, name in old:
+            offset = int(offset)
+            if location < offset <= end_of_removal:
+                # 被这次删除吞掉了一半以上：落到编辑起点
+                offset = location
+            elif location < offset:
+                # 编辑完全在它之前
+                offset += delta
+            # 其余（含 location == offset）：不动
+            out.append((max(0, offset), name))
+        self._slots = out
+        return hit
+
+    def skeleton_spans_now(self) -> list[tuple[int, int]]:
+        """当前带 TTSkeleton 的区间，按位置排序。
+
+        只用来求「插值位到哪结束」——插值位的正文到下一个骨架字符为止，
+        而不是到下一个插值位。这两个不同：中间隔着骨架文字。
+        """
+        slip = self.slip
+        if slip is None:
+            return []
+        storage = slip.textStorage()
+        if storage is None:
+            return []
+        n = int(storage.length())
+        spans: list[tuple[int, int]] = []
+        i = 0
+        while i < n:
+            try:
+                value, effective = storage.attribute_atIndex_effectiveRange_(
+                    SlipText.TT_SKELETON, i, None
+                )
+            except Exception:
+                break
+            if value:
+                length = int(effective[1]) if effective else 1
+                spans.append((i, i + max(1, length)))
+                i += max(1, length)
+            else:
+                i += 1
+        return spans
+
+    def _slot_content_length(self, index: int) -> int:
+        """第 index 个插值位当前填了多少字。"""
+        slip = self.slip
+        if slip is None or slip.textStorage() is None:
+            return 0
+        total = int(slip.textStorage().length())
+        if not (0 <= index < len(self._slots)):
+            return 0
+        start = self._slots[index][0]
+        limit = self._slot_content_limit(index, total)
+        return max(0, limit - start)
+
+    def _slot_content_limit(self, index: int, total: int) -> int:
+        """第 index 个插值位的内容到哪结束：下一个骨架起点，或正文末尾。"""
+        if index + 1 < len(self._slots):
+            nxt = self._slots[index + 1][0]
+        else:
+            nxt = total
+        for start, _end in self.skeleton_spans_now():
+            if start >= self._slots[index][0] and start < nxt:
+                return start
+        return nxt
+
+    def _range_has_skeleton(self, storage, start: int, length: int) -> bool:
+        if length <= 0:
+            return False
+        try:
+            value, _ = storage.attribute_atIndex_effectiveRange_(
+                SlipText.TT_SKELETON, start + length - 1, None
+            )
+            return bool(value)
+        except Exception:
+            return False
+
+    def _first_skeleton_at_or_after(self, storage, start: int, limit: int) -> int:
+        """从 start 往后找第一个骨架字符，作为可替换范围的终点。"""
+        for pos in range(start, limit):
+            try:
+                value, _ = storage.attribute_atIndex_effectiveRange_(
+                    SlipText.TT_SKELETON, pos, None
+                )
+            except Exception:
+                return pos
+            if value:
+                return pos
+        return limit
+
+    def _sync_named_slots(self, source_index: int):
+        """把第 source_index 个插值位的内容同步到所有同名位置。
+
+        只在名字重复时才有事可做；无名位（`|`）各管各的。
+
+        实现上有两条硬纪律，都是踩出来的：
+
+        1. **先算完再写**。一边算限位一边写，前面的写入会让后面的位置
+           全部失效，限位算错就会吃到骨架文字。
+        2. **写完按骨架重排位置**。插值位是零宽点，没有属性可以标记，
+           但骨架段有；所以定位规则是「第 i 个插值位在第 i 段骨架之前」
+           ——与渲染方式一致，重排比累加增量稳。
+        """
+        if self._template is None or self._syncing:
             return
-        # 同名插值位一起选中。AppKit 只支持一个选区，所以选中第一个，
-        # 其余用 TTLink 类似的办法不现实——这里退一步：跳到第一个，
-        # 并记录同名位置，输入时同步（见 _sync_slot_edits）。
-        slip.setSelectedRange_((offset, 0))
-        slip.scrollRangeToVisible_((offset, 0))
+        slip = self.slip
+        if slip is None:
+            return
+        storage = slip.textStorage()
+        if storage is None:
+            return
+
+        slots = self._slots
+        if not (0 <= source_index < len(slots)):
+            return
+        name = slots[source_index][1]
+        if not name:
+            return
+        spots = [i for i, (_off, n) in enumerate(slots) if n == name]
+        if len(spots) < 2:
+            return
+
+        total = int(storage.length())
+
+        def content(index):
+            offset = slots[index][0]
+            limit = self._slot_content_limit(index, total)
+            length = max(0, limit - offset)
+            if length == 0:
+                return ""
+            try:
+                return str(
+                    storage.attributedSubstringFromRange_((offset, length)).string()
+                )
+            except Exception:
+                return ""
+
+        value = content(source_index)
+
+        # 阶段一：只读，把所有要改的地方算清楚（不改任何东西）
+        plan = []
+        for index in spots:
+            if index == source_index:
+                continue
+            if content(index) == value:
+                continue
+            limit = self._slot_content_limit(index, total)
+            start = slots[index][0]
+            # 护栏：要替换的范围绝不能碰到骨架字符。
+            # 这个 bug 出现过一次——限位算多一个字，同步删除时
+            # 把 "中间：" 的冒号一起删掉了，正文少一个字符。
+            if self._range_has_skeleton(storage, start, max(0, limit - start)):
+                limit = self._first_skeleton_at_or_after(storage, start, limit)
+            plan.append((start, max(0, limit - start), value))
+        if not plan:
+            return
+
+        # 阶段二：从后往前写，前面的位置就不会被影响
+        self._syncing = True
+        written = []
+        try:
+            for offset, length, val in sorted(plan, key=lambda x: -x[0]):
+                storage.replaceCharactersInRange_withString_((offset, length), val)
+                if val:
+                    storage.setAttributes_range_(self._typing, (offset, len(val)))
+                written.append((offset, length, len(val)))
+            slip.setTypingAttributes_(self._typing)
+        finally:
+            self._syncing = False
+
+        # 阶段三：手动平移。写入时 _syncing 为真，存储回调整段被跳过，
+        # 所以位置没被更新过。这里按写入顺序（已是后→前）逐笔补上。
+        for offset, length, inserted_len in written:
+            self.track_edit(offset, length, inserted_len)
 
     def next_slot(self, backward=False):
         if self._template is None or not self._slots:
@@ -1065,6 +1347,87 @@ class Palette(NSObject):
             self._template_pick = (self._template_pick + step) % count
         self._refresh_header()
 
+    def show_tag_preview(self, token: str):
+        """弹出片段原文的只读预览。
+
+        为什么需要它：tag 在编辑器里只显示**展开后的文字**，不显示记号。
+        人看到一个紫色块，想知道「这原本是哪条片段」就得能点开看。
+        浮层只读，Esc 或点别处关掉，不参与编辑。
+        """
+        from . import snippets
+
+        body = snippets.load_snippets().get(token)
+        if body is None:
+            return
+        self.close_tag_preview()
+        if self.window is None:
+            return
+        try:
+            from AppKit import (
+                NSBackingStoreBuffered,
+                NSBox,
+                NSScreen,
+                NSTextField,
+                NSWindowStyleMaskBorderless,
+                NSTextAlignmentLeft,
+            )
+
+            frame = self.window.frame()
+            w, h = 420.0, 180.0
+            x = frame.origin.x + (frame.size.width - w) / 2
+            y = frame.origin.y + frame.size.height * 0.5
+            win = KeyPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                ((x, y), (w, h)), NSWindowStyleMaskBorderless,
+                NSBackingStoreBuffered, False,
+            )
+            win.setOpaque_(False)
+            win.setHasShadow_(True)
+            win.setLevel_(NSFloatingWindowLevel)
+            win.setReleasedWhenClosed_(False)
+            win.setHidesOnDeactivate_(False)
+            content = NSView.alloc().initWithFrame_(((0, 0), (w, h)))
+            win.setContentView_(content)
+            content.setWantsLayer_(True)
+            layer = content.layer()
+            if layer is not None:
+                layer.setCornerRadius_(12)
+                layer.setBackgroundColor_(_cg(0x11, 0x12, 0x14, 0.98))
+                layer.setBorderWidth_(1)
+                layer.setBorderColor_(_cg(157, 143, 240, 0.45))
+
+            title = NSTextField.labelWithString_(
+                self.app._tr("palette_tag_preview") + "  " + token
+            )
+            title.setFrame_(((16, h - 34), (w - 32, 20)))
+            title.setFont_(NSFont.systemFontOfSize_(12))
+            title.setTextColor_(self._accent)
+            content.addSubview_(title)
+
+            view = SlipText.alloc().initWithFrame_(((16, 16), (w - 32, h - 56)))
+            view.palette = None
+            view.setEditable_(False)
+            view.setSelectable_(True)
+            view.setDrawsBackground_(False)
+            view.setTextColor_(self._ink)
+            view.setFont_(self._typing["NSFont"])
+            view.setString_(body)
+            content.addSubview_(view)
+
+            win.makeKeyAndOrderFront_(None)
+            self._tag_preview = win
+        except Exception:
+            logger.debug("palette: tag preview failed", exc_info=True)
+
+    def close_tag_preview(self):
+        win = getattr(self, "_tag_preview", None)
+        self._tag_preview = None
+        if win is not None:
+            try:
+                win.orderOut_(None)
+                win.close()
+            except Exception:
+                pass
+
     def flash_skeleton_guard(self):
         """删到骨架时给一句提示，而不是静默无反应。"""
         self._hint = self.app._tr("palette_template_locked")
@@ -1104,6 +1467,39 @@ class Palette(NSObject):
         self._pick = None
         self._hint = ""
         self._refresh_rows()
+
+    def textStorage_didProcessEditing_range_changeInLength_(
+        self, storage, edit_type, edited_range, change_in_length
+    ):
+        """NSTextStorage 编辑完成回调。
+
+        只关心「字符真的变了」那种编辑。属性编辑也会进来（我们自己在设
+        TTSkeleton），那些不动长度，跟着算会重复平移。
+
+        NSLayoutManager 传进来的 edited_range 是本次编辑后的范围，
+        所以「被删掉的长度」= 本范围长度 - changeInLength。
+        """
+        # 注意：这个常量是 2，不是 1（1 是「只改了属性」）。
+        # 早先写死成 1，结果字符编辑全被当作属性编辑跳过，联动根本不触发。
+        # 所以必须导入，不能自己编。
+        if not (int(edit_type) & NSTextStorageEditedCharacters):
+            return
+        if self._syncing or self._mute:
+            return
+        if self._template is None:
+            return
+        try:
+            loc = int(edited_range[0])
+            new_len = int(edited_range[1])
+            delta = int(change_in_length)
+            removed = max(0, new_len - delta)
+            inserted = max(0, new_len - removed)
+            # 先平移位置；track_edit 直接返回被编辑的插值位**序号**
+            index = self.track_edit(loc, removed, inserted)
+            if index is not None and not self._syncing:
+                self._sync_named_slots(index)
+        except Exception:
+            logger.exception("palette: slot track failed")
 
     def _keep_line_height(self):
         slip = self.slip
@@ -1278,6 +1674,11 @@ class Palette(NSObject):
         container.setWidthTracksTextView_(True)
         container.setContainerSize_((w - pad * 2, 1.0e7))
         slip.setDelegate_(self)
+        # 挂文本存储的编辑回调：同名插值位联动靠它精确跟踪偏移。
+        # NSTextStorage 的 delegate 只有一个槽位，这里没被别处占用。
+        storage = slip.textStorage()
+        if storage is not None:
+            storage.setDelegate_(self)
         scroll.setDocumentView_(slip)
         content.addSubview_(scroll)
         self.scroll = scroll
@@ -1807,3 +2208,12 @@ def _label(text, x, y, width, color, size, align):
     label.setFont_(NSFont.systemFontOfSize_(size))
     label.setAlignment_(align)
     return label
+
+
+def _slot_index_at(slots, offset: int, total: int = 0):
+    """偏移落在哪个插值位的管辖区间里。区间是 [本插值位, 下一个插值位)。"""
+    for index, (start, _name) in enumerate(slots):
+        limit = slots[index + 1][0] if index + 1 < len(slots) else total or 10**9
+        if int(start) <= offset <= limit:
+            return index
+    return None

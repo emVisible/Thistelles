@@ -75,7 +75,19 @@ class TemplateMode(unittest.TestCase):
 
         p = Palette.alloc().initWithApp_(_Host())
         p.show()
-        self.addCleanup(lambda: p.close() if p.is_open() else None)
+
+        def cleanup():
+            # 面板关掉后 textStorage 的 delegate 仍指向这个实例，
+            # 前一个测试的面板会继续响应后一个测试的编辑，互相污染。
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
         return p
 
     def test_names_loaded_on_show(self):
@@ -226,7 +238,19 @@ class ArrowSwitchesTemplates(unittest.TestCase):
 
         p = Palette.alloc().initWithApp_(_Host())
         p.show()
-        self.addCleanup(lambda: p.close() if p.is_open() else None)
+
+        def cleanup():
+            # 面板关掉后 textStorage 的 delegate 仍指向这个实例，
+            # 前一个测试的面板会继续响应后一个测试的编辑，互相污染。
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
         return p
 
     def test_completion_does_return_rows_when_blank(self):
@@ -339,7 +363,19 @@ class CommandArrowAlwaysSwitches(unittest.TestCase):
 
         p = Palette.alloc().initWithApp_(_Host())
         p.show()
-        self.addCleanup(lambda: p.close() if p.is_open() else None)
+
+        def cleanup():
+            # 面板关掉后 textStorage 的 delegate 仍指向这个实例，
+            # 前一个测试的面板会继续响应后一个测试的编辑，互相污染。
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
         return p
 
     def test_cmd_arrow_switches_with_text_present(self):
@@ -382,3 +418,162 @@ def _cmd_arrow_event(code, panel):
         False,
         code,
     )
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class NamedSlotSync(unittest.TestCase):
+    """同名插值位联动：改一处，其余同名位置跟着变。
+
+    这块实现踩过三个坑，都用测试锁住：
+    1. 插值位是**零宽位置**，不是区间——不能靠「骨架之间有空隙」找它
+    2. `NSTextStorageEditedCharacters` 是 2 不是 1（写死会让联动根本不触发）
+    3. 编辑点恰好落在插值位上时，插值位**不该**往后挪（那是填进去的字）
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import templates as tpl
+
+        tpl.save_template("同步测试", "开始：{who}\n中间：{who}\n结束：|")
+
+    def _panel(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+
+        def cleanup():
+            # 必须解绑 storage delegate：面板关掉后它仍然活着，
+            # 前一个测试的实例会继续响应后一个测试的编辑，互相污染。
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
+        # 清掉可能残留的历史行，避免 _refresh_rows 在编辑时插入额外内容
+        p._rows = []
+        p.enter_template("同步测试")
+        return p
+
+    def _type_at(self, p, pos, text):
+        p.slip.setSelectedRange_((pos, 0))
+        p.slip.insertText_replacementRange_(text, (pos, 0))
+
+    def test_slot_offsets_initial(self):
+        p = self._panel()
+        self.assertEqual([o for o, _n in p._slots], [3, 7, 11])
+
+    def test_typing_in_first_slot_fills_second(self):
+        p = self._panel()
+        self._type_at(p, p._slots[0][0], "张三")
+        text = p._plain()
+        self.assertEqual(text.count("张三"), 2, f"两处都该是张三：{text!r}")
+
+    def test_offsets_stay_correct_after_sync(self):
+        """同步写入后位置必须重算对，否则下一次编辑就越界。
+
+        推演（正文 "开始：\n中间：\n结束："，初始 3/7/11）：
+        - 在第一处（3）插入「张三」→ 它后面的全部 +2
+        - 同步往第二处（原 7，现 9）写入「张三」→ 再 +2
+        - 末位插值位落到 15，正好是正文长度
+        """
+        p = self._panel()
+        self._type_at(p, p._slots[0][0], "张三")
+        self.assertEqual([o for o, _n in p._slots], [3, 9, 15])
+        self.assertEqual(len(p._plain()), 15, "末位插值位应当落在正文末尾")
+
+    def test_slot_content_limit_never_crosses_skeleton(self):
+        """插值位内容到骨架就停——这条错了会把骨架一起删掉。
+
+        真出现过：同步删除时多算一个字符，把 "中间：" 的冒号删了。
+        """
+        p = self._panel()
+        self._type_at(p, p._slots[0][0], "张三")
+        text = p._plain()
+        for index in range(len(p._slots)):
+            limit = p._slot_content_limit(index, len(text))
+            content = text[p._slots[index][0] : limit]
+            self.assertNotIn("：", content, f"插值位 {index} 的内容吃到了骨架：{content!r}")
+
+    def test_track_edit_keeps_offsets_in_step(self):
+        """增量平移规则本身：三种情况各自算对。
+
+        每条都从初始 3/7/11 起算，互不影响——track_edit 是增量的，
+        连着调会叠加，所以每步重新进一次模板。
+        """
+        p = self._panel()
+        self.assertEqual([o for o, _n in p._slots], [3, 7, 11])
+
+        # 1) 在插值位上插入：它自己不动，后面的整体后移
+        p.track_edit(3, 0, 2)
+        self.assertEqual([o for o, _n in p._slots], [3, 9, 13])
+
+        p = self._panel()
+        # 2) 在第二处删 2 字：前一处不动，第三处 11→9
+        p.track_edit(7, 2, 0)
+        self.assertEqual([o for o, _n in p._slots], [3, 7, 9])
+
+        p = self._panel()
+        # 3) 在第一处之前插入：全部后移
+        p.track_edit(0, 0, 1)
+        self.assertEqual([o for o, _n in p._slots], [4, 8, 12])
+
+    def test_anonymous_slots_do_not_sync(self):
+        """无名插值位（|）各管各的，不联动。"""
+        from thistelles import templates as tpl
+
+        tpl.save_template("两个空位", "甲：|\n乙：|")
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+
+        def cleanup():
+            # 面板关掉后 textStorage 的 delegate 仍指向这个实例，
+            # 前一个测试的面板会继续响应后一个测试的编辑，互相污染。
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
+        p.enter_template("两个空位")
+        self._type_at(p, p._slots[0][0], "AAA")
+        text = p._plain()
+        self.assertEqual(text.count("AAA"), 1, f"无名位不该联动：{text!r}")
+
+    def test_skeleton_never_gets_overwritten(self):
+        """联动只该改插值位的内容，绝不许覆盖骨架文字。"""
+        p = self._panel()
+        self._type_at(p, p._slots[0][0], "张三")
+        text = p._plain()
+        for token in ("开始：", "中间：", "结束："):
+            self.assertIn(token, text, f"骨架 {token} 被吃掉了：{text!r}")
+
+    def test_edit_type_constant_is_two(self):
+        """写死 1 会让字符编辑全被当成属性编辑跳过，联动永不触发。"""
+        from AppKit import NSTextStorageEditedCharacters
+
+        self.assertEqual(NSTextStorageEditedCharacters, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

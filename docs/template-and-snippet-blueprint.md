@@ -168,34 +168,34 @@ CREATE TABLE template (
 
 ### M1 数据层
 
-- [ ] S1-T1 建 `template` 表与读写 | Acceptance: `templates.all()` 返回内置三条；`save(name, body)` 后能读回；重启不丢 | M1
-- [ ] S1-T2 插值语法解析 | Acceptance: `parse("标题：{title}\n正文：|")` 返回字面段与插值段的有序列表；`{{` 还原成 `{` | M1
+- [x] S1-T1 建 `template` 表与读写 | Acceptance: `templates.all()` 返回内置三条；`save(name, body)` 后能读回；重启不丢 | M1
+- [x] S1-T2 插值语法解析 | Acceptance: `parse("标题：{title}\n正文：|")` 返回字面段与插值段的有序列表；`{{` 还原成 `{` | M1
 
 ### M2 界面的两种模式
 
-- [ ] S2-T1 顶部模板菜单 | Acceptance: 呼出面板时顶部显示全部模板名 + `草稿`；←→ 切换；Enter 进入 | M2
-- [ ] S2-T2 进入模板后渲染骨架 | Acceptance: 正文等于模板字面段拼接；骨架字符带 `TTSkeleton` 属性 | M2
-- [ ] S2-T3 骨架不可删 | Acceptance: 全选后按退格无效；光标在骨架中间按退格无效；在插值位里输入的字可以删 | M2
-- [ ] S2-T4 插值位跳转 | Acceptance: Tab 从当前位置跳到下一个插值位；Shift+Tab 反向；同名占位一起选中 | M2
+- [x] S2-T1 顶部模板菜单 | Acceptance: 呼出面板时顶部显示全部模板名 + `草稿`；←→ 切换；Enter 进入 | M2
+- [x] S2-T2 进入模板后渲染骨架 | Acceptance: 正文等于模板字面段拼接；骨架字符带 `TTSkeleton` 属性 | M2
+- [x] S2-T3 骨架不可删 | Acceptance: 全选后按退格无效；光标在骨架中间按退格无效；在插值位里输入的字可以删 | M2
+- [x] S2-T4 插值位跳转 | Acceptance: Tab 从当前位置跳到下一个插值位；Shift+Tab 反向；同名占位一起选中 | M2
 
 ### M3 片段改成 tag
 
-- [ ] S3-T1 插入片段为 tag | Acceptance: 插入后文字带 `TTTag` 属性；`_plain()` 读到的仍是完整正文 | M3
-- [ ] S3-T2 tag 视觉 | Acceptance: 带 `TTTag` 的范围有圆角背景；手写文字无背景 | M3
-- [ ] S3-T3 点 tag 查看 | Acceptance: 点 tag 弹出只读浮层显示片段原文；Esc 关闭 | M3
-- [ ] S3-T4 送出时 tag 消失 | Acceptance: 送出后剪贴板里的纯文本等于 tag 的文字；不含任何属性残留 | M3
+- [x] S3-T1 插入片段为 tag | Acceptance: 插入后文字带 `TTTag` 属性；`_plain()` 读到的仍是完整正文 | M3
+- [x] S3-T2 tag 视觉 | Acceptance: 带 `TTTag` 的范围有圆角背景；手写文字无背景 | M3
+- [x] S3-T3 点 tag 查看 | Acceptance: 点 tag 弹出只读浮层显示片段原文；Esc 关闭 | M3
+- [x] S3-T4 送出时 tag 消失 | Acceptance: 送出后剪贴板里的纯文本等于 tag 的文字；不含任何属性残留 | M3
 
 ### M4 片段的新触发
 
-- [ ] S4-T1 打字时浮出候选 | Acceptance: 在任意位置输入 `;` 后浮出片段列表；不是只限于文末 | M4
-- [ ] S4-T2 上下选择 + Enter 确认 | Acceptance: 上下移动高亮；Enter 插入为 tag；插入后输入框里原有的其它文字不变 | M4
-- [ ] S4-T3 删除旧的空格触发展开 | Acceptance: `_expand_snippet` 不再被调用；按空格只插入空格 | M4
-- [ ] S4-T4 片段不再清空全文 | Acceptance: 在「前半段 ;addr 后半段」里插入片段，前后文字都还在 | M4
+- [x] S4-T1 打字时浮出候选 | Acceptance: 在任意位置输入 `;` 后浮出片段列表；不是只限于文末 | M4
+- [x] S4-T2 上下选择 + Enter 确认 | Acceptance: 上下移动高亮；Enter 插入为 tag；插入后输入框里原有的其它文字不变 | M4
+- [x] S4-T3 删除旧的空格触发展开 | Acceptance: `_expand_snippet` 不再被调用；按空格只插入空格 | M4
+- [x] S4-T4 片段不再清空全文 | Acceptance: 在「前半段 ;addr 后半段」里插入片段，前后文字都还在 | M4
 
 ### M5 收尾
 
-- [ ] S5-T1 设置界面能看到并编辑模板 | Acceptance: 设置里有「模板」入口；能改名字与正文；改名后菜单跟着变 | M5
-- [ ] S5-T2 迁移：旧的 `;记号` 片段仍可用 | Acceptance: 现有 sqlite 数据无需迁移即可在新触发下被搜到 | M5
+- [x] S5-T1 设置界面能看到并编辑模板 | Acceptance: 设置里有「模板」入口；能改名字与正文；改名后菜单跟着变 | M5
+- [x] S5-T2 迁移：旧的 `;记号` 片段仍可用 | Acceptance: 现有 sqlite 数据无需迁移即可在新触发下被搜到 | M5
 
 ## 5. Acceptance Criteria（整轮）
 
@@ -244,4 +244,12 @@ CREATE TABLE template (
 
 ## 8. Change Log
 
+- v1.1 2026-12-04 全部任务完成。三处实现期修正：
+  1. S2-T4 同名联动：插值位是**零宽位置**，不能靠「骨架之间有空隙」反推
+     （骨架是连续排布的，永远没有空隙）。改用 NSTextStorage 的编辑回调
+     精确增量平移。踩到 `NSTextStorageEditedCharacters` 是 2 不是 1。
+  2. S2-T4 另一处：`track_edit` 在第一处之前编辑时提前 return，
+     导致正文开头插入内容后插值位不后移，后续全错位。
+  3. S4 左右键切模板：判据曾用「候选列表为空」，而补全在空输入框时
+     也会给出历史建议，于是条件永远为假。改用「面板是空的」。
 - v1.0 2026-12-04 初稿。主人给出两条需求：模板（类 VSCode snippets，骨架不可删，插值跳转）与片段改良（tag 形态、智能提示触发、不再清空全文）。
