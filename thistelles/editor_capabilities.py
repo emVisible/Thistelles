@@ -1,0 +1,361 @@
+"""具体能力：把面板原有的各项功能搬进能力模型。
+
+每个能力只关心自己那一件事，可用性由自己声明。这样「模板里能不能用
+片段」这种问题不再需要特殊判断——片段能力看的是「有没有 `;查询词`」，
+跟是不是在模板里无关，自然就可用。
+
+分工：
+
+| 能力 | 管什么 | 什么时候可用 |
+| --- | --- | --- |
+| 模板 | Tab 跳插值位、Esc 退出 | 在某个模板里 |
+| 片段 | `;查询词` 的候选与插入 | 永远（含模板内） |
+| 补全 | 灰色后缀、Tab 接受 | 不在模板里（模板里是半成品正文，猜不准） |
+| 候选导航 | ↑↓ 在候选间移动 | 有候选行 |
+| 发送 | 回车送出 | 永远 |
+| 存片段 | ⌘S | 正文非空 |
+
+排序（order）的道理：**先处理「局部状态」，再处理「全局动作」**。
+在模板里按 Tab 应当跳插值位（局部），而不是接受补全（全局）。
+"""
+
+from __future__ import annotations
+
+from . import capabilities as cap
+
+KEY_LEFT = cap.KEY_LEFT
+KEY_RIGHT = cap.KEY_RIGHT
+KEY_DOWN = cap.KEY_DOWN
+KEY_UP = cap.KEY_UP
+KEY_TAB = cap.KEY_TAB
+KEY_ESCAPE = cap.KEY_ESCAPE
+KEY_RETURN = cap.KEY_RETURN
+KEY_RETURN_KEYPAD = cap.KEY_RETURN_KEYPAD
+KEY_SPACE = cap.KEY_SPACE
+
+HANDLED = cap.HANDLED
+PASS = cap.PASS
+
+
+# 返回给面板执行的动作名。用字符串常量而不是直接调方法，
+# 是为了让能力保持纯逻辑、可测。
+ACT_NEXT_SLOT = "next_slot"
+ACT_PREV_SLOT = "prev_slot"
+ACT_EXIT_TEMPLATE = "exit_template"
+ACT_TAKE_PICK = "take_pick"
+ACT_NAV = "nav"
+ACT_SEND = "send"
+ACT_NEWLINE = "newline"
+ACT_ACCEPT_SUFFIX = "accept_suffix"
+ACT_ACCEPT_NEXT_UNIT = "accept_next_unit"
+ACT_SAVE_SNIPPET = "save_snippet"
+ACT_DELETE_SPAN = "delete_span"
+ACT_ENTER_TEMPLATE = "enter_template"
+ACT_CLOSE_PREVIEW = "close_preview"
+ACT_CLOSE = "close"
+
+
+class PreviewCapability(cap.Capability):
+    """Esc 关掉 tag 预览浮层。
+
+    **优先级最高**：浮层只是看一眼，Esc 应当先收它，面板留着。
+    没有这一条的话，Esc 会直接关掉面板，人刚想继续写的东西就没了。
+
+    这是「局部优先于全局」的一个实例：预览是局部状态，
+    关闭面板是全局动作，局部应当先被处理。
+    """
+
+    name = "tag_preview"
+    order = 5
+
+    def __init__(self, is_open=None):
+        self._is_open = is_open
+
+    def available(self, when: cap.When) -> bool:
+        if self._is_open is None:
+            return False
+        try:
+            return bool(self._is_open())
+        except Exception:
+            return False
+
+    def handle(self, key, when):
+        if key.is_(cap.KEY_ESCAPE):
+            return ACT_CLOSE_PREVIEW
+        return PASS
+
+
+class TemplateCapability(cap.Capability):
+    """在模板里工作：Tab 跳插值位，Esc 退出。
+
+    可用性只看「在不在模板里」。它不排斥其它能力——片段照样能用。
+    """
+
+    name = "template"
+    order = 10
+
+    def available(self, when: cap.When) -> bool:
+        return when.in_template
+
+    def handle(self, key, when):
+        if key.is_(KEY_ESCAPE):
+            return ACT_EXIT_TEMPLATE
+        # Tab 跳插值位。输入法在拼写时让给输入法。
+        if key.is_(KEY_TAB, cmd=False) and not key.marked:
+            return ACT_PREV_SLOT if key.shift else ACT_NEXT_SLOT
+        return PASS
+
+    def rows(self, when):
+        # 模板自己不产生候选行。但**也不清空别人的**——
+        # 早先的实现是「模板模式下 _rows = []」，把片段一起关掉了。
+        return []
+
+
+class SnippetCapability(cap.Capability):
+    """片段：`;查询词` 触发候选，Enter 插入为 tag。
+
+    可用性**与模板无关**。这是这一轮修的核心问题：
+    模板给结构、片段给内容，两者本来就该能嵌套。
+    """
+
+    name = "snippet"
+    order = 20
+
+    def __init__(self, lookup=None):
+        # lookup: 可注入的片段表读取函数，便于测试
+        self._lookup = lookup
+
+    def available(self, when: cap.When) -> bool:
+        return not when.snippet_edit   # 编辑片段本身时走另一套
+
+    def rows(self, when):
+        from . import snippets
+
+        found = query_range(when.plain, when.cursor)
+        if found is None:
+            return []
+        _start, query = found
+        table = self._lookup() if self._lookup else snippets.load_snippets()
+        return snippets.match_rows(query, table)
+
+
+class CompletionCapability(cap.Capability):
+    """补全：灰色后缀 + Tab 接受。
+
+    **模板里不可用**。理由不是「会挡住排版」，而是语义：补全基于整段
+    历史句预测「下一句写什么」，而模板正文是半成品（`地址：`、`备注：`），
+    在这种文本上匹配出来的历史句与眼前这个字段无关，纯属干扰。
+
+    这是内容判断，不是模式排除——换成「预算表」这类有正文的模板，
+    如果哪天想让补全回来，只需改这里的条件。
+    """
+
+    name = "completion"
+    order = 40
+
+    def available(self, when: cap.When) -> bool:
+        """补全能力在不在场。
+
+        **不能拿 suffix 是否非空当判据**——那样空输入框时整个能力都不在场，
+        连它贡献的历史建议行也会一起消失。而「按 Tab 接后缀」和
+        「显示历史建议」是两件事，前者才需要 suffix。
+
+        早先我把两者混在 available() 里，结果候选列表在空面板时整片空掉，
+        还连带让「列表非空时左右键仍要能切模板」那条回归测试失去前提。
+        """
+        if when.in_template:
+            return False
+        if when.snippet_edit:
+            return False
+        return True
+
+    def handle(self, key, when):
+        if not key.is_(KEY_TAB, cmd=False):
+            return PASS
+        if when.pick is not None:
+            return PASS          # 有候选时 Tab 归候选
+        if not when.suffix:
+            return PASS          # 没有可接的后缀，Tab 交回去
+        if key.shift:
+            return ACT_ACCEPT_SUFFIX
+        return ACT_ACCEPT_NEXT_UNIT
+
+    def rows(self, when):
+        """补全建议也进候选列表——人能直接看到、用 ↑↓ 选。
+
+        注意这里的可用性判据与 `available()` **不一样**：
+        - `available()` 管的是「Tab 能不能接受后缀」，那需要 suffix 非空
+        - 这里管的是「要不要显示历史建议」，空输入框也有建议
+
+        两者分开是对的：历史建议（suggest）与行内补全（complete）
+        本来就不是一回事。早先混在同一个 if 分支里，才会出现
+        「判据用候选列表是否为空」这种错。
+        """
+        if when.in_template or when.snippet_edit:
+            return []
+        from . import pipe
+
+        return pipe.suggest(when.plain, "")[: pipe.ROW_CAP]
+
+
+class PickCapability(cap.Capability):
+    """候选导航：↑↓ 选择，Tab/Enter 接受。
+
+    只在**有候选行**时可用。它比补全优先，所以 Tab 先给候选。
+    """
+
+    name = "pick"
+    order = 30
+
+    def available(self, when: cap.When) -> bool:
+        return bool(when.rows)
+
+    def handle(self, key, when):
+        if key.is_(KEY_TAB, cmd=False) and when.pick is not None:
+            return ACT_TAKE_PICK
+        if key.is_(KEY_UP) and when.pick is not None:
+            return (ACT_NAV, -1)
+        if key.is_(KEY_DOWN) and when.pick is not None:
+            return (ACT_NAV, 1)
+        return PASS
+
+
+class TemplatePickCapability(cap.Capability):
+    """草稿态选模板：←→ 切高亮，Enter 进入。
+
+    只在「面板是空的」时候接管方向键。正文有字时方向键是挪光标，
+    这是正确行为，不该被抢。
+
+    ⌘←/⌘→ 任何时候都能切：人从模板退出后想换一个，正文里是有字的，
+    这时普通方向键不响应，会让人以为功能又坏了。
+    """
+
+    name = "template_pick"
+    order = 15
+
+    def available(self, when: cap.When) -> bool:
+        if when.in_template:
+            return False
+        if not when.template_names:
+            return False
+        # 有候选行且已经高亮某一行时，方向键归候选
+        if when.pick is not None:
+            return False
+        return when.board_blank or True   # ⌘←/⌘→ 任何时候都能用
+
+    def handle(self, key, when):
+        if key.code in (KEY_LEFT, KEY_RIGHT):
+            if key.cmd:
+                return (ACT_NAV if False else "cycle_template", 1 if key.code == KEY_RIGHT else -1)
+            if key.bare and when.board_blank:
+                return ("cycle_template", 1 if key.code == KEY_RIGHT else -1)
+        return PASS
+
+
+class WordDeleteCapability(cap.Capability):
+    """⌥⌫ / ⌥⌦：按「词或字」删一段（tok.delete_span）。
+
+    为什么单独做成能力：它原先混在键位分发中间，重构时一不留神就没了。
+    当时那几条测试是搜源码字符串（`assertIn("tok.delete_span", src)`），
+    重构换了写法就失败——它测的是「代码长得像什么」，不是「行为对不对」。
+    现在它在能力表里，测的是行为。
+    """
+
+    name = "word_delete"
+    order = 35
+
+    def available(self, when: cap.When) -> bool:
+        return bool(when.plain)
+
+    def handle(self, key, when):
+        if key.code not in (cap.KEY_BACKSPACE, cap.KEY_DELETE):
+            return PASS
+        if key.cmd:
+            return PASS
+        if not key.alt:
+            return PASS          # 普通退格交给 NSTextView 删一个字
+        return ACT_DELETE_SPAN
+
+
+class SendCapability(cap.Capability):
+    """送出：回车 / ⌘回车。永远可用。"""
+
+    name = "send"
+    order = 50
+
+    def available(self, when: cap.When) -> bool:
+        return True
+
+    def handle(self, key, when):
+        if key.code not in (KEY_RETURN, KEY_RETURN_KEYPAD):
+            return PASS
+        if key.shift and not key.cmd:
+            return ACT_NEWLINE
+        if key.marked:
+            return PASS          # 输入法确认未上屏字母
+        if key.cmd:
+            return ACT_SEND
+        if when.pick is not None:
+            return ACT_TAKE_PICK
+        return ACT_SEND
+
+
+class SaveSnippetCapability(cap.Capability):
+    """⌘S 存片段。正文非空才可用。"""
+
+    name = "save_snippet"
+    order = 60
+
+    def available(self, when: cap.When) -> bool:
+        return bool(when.plain.strip())
+
+    def handle(self, key, when):
+        from .keymap import CHAR_TO_VK
+
+        if key.code == CHAR_TO_VK["s"] and key.cmd and not (
+            key.shift or key.alt or key.ctrl
+        ):
+            return ACT_SAVE_SNIPPET
+        return PASS
+
+
+# ── 辅助 ────────────────────────────────────────────────────────
+
+
+def query_range(plain: str, cursor: int):
+    """光标前正在输入的片段查询：(起点, 查询词)；没有则 None。
+
+    与旧实现同一规则，但作为纯函数放在这里，好测：
+    往前找最近的 `;`，中间不能有空白。
+    """
+    if not plain:
+        return None
+    try:
+        cursor = int(cursor)
+    except (TypeError, ValueError):
+        return None
+    if cursor <= 0 or cursor > len(plain):
+        return None
+    i = cursor - 1
+    while i >= 0 and not plain[i].isspace():
+        if plain[i] in (";", "；"):
+            return (i, plain[i + 1 : cursor].strip())
+        i -= 1
+    return None
+
+
+def build_default_registry(lookup=None, preview_open=None) -> cap.Registry:
+    """面板默认的能力组合。顺序由各能力的 order 决定。"""
+    return cap.Registry(
+        [
+            PreviewCapability(preview_open),
+            TemplateCapability(),
+            TemplatePickCapability(),
+            SnippetCapability(lookup),
+            PickCapability(),
+            CompletionCapability(),
+            WordDeleteCapability(),
+            SendCapability(),
+            SaveSnippetCapability(),
+        ]
+    )

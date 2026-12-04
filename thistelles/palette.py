@@ -525,6 +525,13 @@ class Palette(NSObject):
         self._template_pick = None   # 菜单高亮的序号
         self._editing_token = None
         self._return_held = False
+        # 能力注册表：这里登记面板「能做什么」。新增能力只改这一处，
+        # 不需要到键位分发里加分支。
+        from . import editor_capabilities as _ec
+
+        self._capabilities = _ec.build_default_registry(
+            preview_open=lambda: self._tag_preview is not None
+        )
         self._target = ("", "")
         self._target_pid = 0
         self._ink = _rgba(0xED, 0xED, 0xEF)
@@ -846,164 +853,163 @@ class Palette(NSObject):
         view.setNeedsDisplay_(True)
 
     def handleKey_(self, event):
+        """键位分发。
+
+        改成「构造快照 → 交给能力 → 执行动作」，不再用 if/elif 按模式排除。
+
+        以前的分发是一百六十行 if/elif，每段开头先判断「现在是不是某个
+        模式，不是才继续」。加一个能力要在多处加判断，漏一处就静默失效；
+        「模板里不能用片段」就是这么来的。
+
+        现在只问三件事：这个键归谁（能力自己认领）、那个能力现在可用吗
+        （能力自己声明）、认领之后要做什么（返回动作名，这里执行）。
+        """
+        key = self._snapshot_key(event)
+        when = self._snapshot_when(key)
+        name, result = self._capabilities.dispatch(key, when)
+        if name is None:
+            return False
+        return self._run_capability_action(name, result)
+
+    def _snapshot_key(self, event):
+        from . import capabilities as cap
+
         flags = int(event.modifierFlags())
-        code = int(event.keyCode())
-        cmd = bool(flags & FLAG_CMD)
-        shift = bool(flags & FLAG_SHIFT)
-        alt = bool(flags & FLAG_ALT)
+        return cap.Key(
+            code=int(event.keyCode()),
+            shift=bool(flags & FLAG_SHIFT),
+            ctrl=bool(flags & FLAG_CTRL),
+            alt=bool(flags & FLAG_ALT),
+            cmd=bool(flags & FLAG_CMD),
+            repeat=bool(event.isARepeat()),
+            marked=bool(self.slip is not None and self.slip.hasMarkedText()),
+        )
 
-        # ── 模板模式 ──
-        # 进来后：Tab/Shift+Tab 跳插值位，Esc 退出模板，左右键不切模板
-        # （切模板只在草稿态，否则会和正文里的左右移动打架）。
-        if self._template is not None:
-            if code == _ESCAPE:
-                self.exit_template()
-                return True
-            if code == _TAB and not cmd:
-                if self.slip is not None and self.slip.hasMarkedText():
-                    return False  # 输入法在拼写，Tab 给它
-                return self.next_slot(backward=shift)
-            # 左右方向键在模板里就是普通光标移动，交给 NSTextView
-        elif code in (_LEFT, _RIGHT) and self._board_is_blank():
-            # 空面板时左右键切模板。
-            #
-            # 判据是「面板是空的」，不是「候选列表是空的」——这是关键修正。
-            # 早先用 `not self._rows`，而补全建议在空输入框时也会返回几行，
-            # 于是这个条件在真实环境里永远为假，左右键永远等不到。
-            # 列表里有什么是渲染结果，不是用户状态，不能拿它当判据。
-            if self._template_names:
-                self._cycle_template(1 if code == _RIGHT else -1)
-                return True
-        elif code in (_LEFT, _RIGHT) and cmd and self._template_names:
-            # ⌘←/⌘→ 任何时候都能切模板。
-            #
-            # 为什么还需要这一条：正文有字时左右键是挪光标（正确行为），
-            # 但人刚从模板里 Esc 出来、想换一个模板时，正文里是有字的，
-            # 于是左右键不响应，看起来就像「又坏了」。加一个不受正文影响的入口，
-            # 两种诉求就都能满足。
-            self._cycle_template(1 if code == _RIGHT else -1)
+    def _snapshot_when(self, key=None):
+        """把面板当前状态收成一个只读快照交给能力。
+
+        能力不直接改面板状态，只描述「该做什么」。这样组合规则
+        能用纯逻辑测试钉死，也不会有能力之间偷改状态。
+        """
+        from . import capabilities as cap
+
+        plain = self._plain()
+        selection = self.slip.selectedRange() if self.slip is not None else None
+        cursor = int(selection[0]) if selection is not None else len(plain)
+        has_selection = bool(int(selection[1])) if selection is not None else False
+        return cap.When(
+            plain=plain,
+            cursor=cursor,
+            has_selection=has_selection,
+            has_marked=bool(getattr(key, "marked", False)),
+            rows=tuple(self._rows),
+            pick=self._pick,
+            in_template=self._template is not None,
+            slot_index=self._slot_index,
+            slot_count=len(self._slots),
+            snippet_edit=self._snippet_edit,
+            template_names=tuple(self._template_names),
+            template_pick=self._template_pick,
+            suffix=self._suffix,
+        )
+
+    def _run_capability_action(self, name, result):
+        """执行能力返回的动作。副作用全在这里。"""
+        from . import editor_capabilities as ec
+
+        if result is None or result is True:
             return True
-        if is_snippet_save_key(
-            code, shift=shift, alt=alt, ctrl=bool(flags & FLAG_CTRL), cmd=cmd
-        ):
+        if result == ec.HANDLED:
+            return True
+        if result == ec.PASS:
+            return False
+
+        # 带参数的动作
+        if isinstance(result, tuple):
+            action, value = result
+            if action == "cycle_template":
+                self._cycle_template(value)
+                return True
+            if action == ec.ACT_NAV:
+                self._nav_pick(value)
+                return True
+            return False
+
+        action = result
+        if action == ec.ACT_CLOSE_PREVIEW:
+            self.close_tag_preview()
+            return True
+        if action == ec.ACT_EXIT_TEMPLATE:
+            self.exit_template()
+            return True
+        if action == ec.ACT_NEXT_SLOT:
+            return self.next_slot(backward=False)
+        if action == ec.ACT_PREV_SLOT:
+            return self.next_slot(backward=True)
+        if action == ec.ACT_TAKE_PICK:
+            self._take_pick()
+            return True
+        if action == ec.ACT_SEND:
+            self._send_with_hold()
+            return True
+        if action == ec.ACT_NEWLINE:
+            return False          # 交给 NSTextView 换行
+        if action == ec.ACT_ACCEPT_SUFFIX:
+            self._set_text(self._plain() + self._suffix)
+            return True
+        if action == ec.ACT_ACCEPT_NEXT_UNIT:
+            return self._accept_next_unit()
+        if action == ec.ACT_DELETE_SPAN:
+            return self._delete_span()
+        if action == ec.ACT_SAVE_SNIPPET:
             return self._save_snippet_request()
-        if code == _ESCAPE:
-            # 浮层优先：只关预览，面板留着
-            if self._tag_preview is not None:
-                self.close_tag_preview()
-                return True
-            self.close()
-            return True
-        if code in (_DOWN, _UP):
-            delta = 1 if code == _DOWN else -1
-            plain = self._plain()
-            span = self.slip.selectedRange() if self.slip is not None else None
-            at_end = (
-                span is not None
-                and int(span.length) == 0
-                and int(span.location) == len(plain)
-            )
-            action = nav_key_action(delta, at_end, len(self._rows), self._pick)
-            if action == NAV_ENTER:
-                self._pick = 0
-                self._refresh_rows()
-                return True
-            if action == NAV_NEXT:
-                self._pick += 1
-                self._refresh_rows()
-                return True
-            if action == NAV_PREV:
-                self._pick -= 1
-                self._refresh_rows()
-                return True
-            if action == NAV_EXIT:
-                self._pick = None
-                self._refresh_rows()
-                return True
-            if action == NAV_STAY:
-                return True
-            # NAV_PASS：光标不在末尾或还没有候选，交给 NSTextView 自己移动。
-            return False
-        # 空格不再展开片段。旧实现「文末 + 记号 + 空格」触发展开，
-        # 现在改成「打 ; 自动浮出候选 + Enter 插入 tag」。
-        # 空格就是空格，交给 NSTextView（输入法需要它上屏）。
-        if code == _SPACE:
-            return False
-        # ⌥⌫ / ⌥⌦：按「词或字」删一段（tok.delete_span）。
-        # 放在 Tab 之前，因为这两个键与补全无关，先处理能少一次判断。
-        if code in _DELETE and not cmd:
-            plain = self._plain()
-            if alt:
-                span = tok.delete_span(plain)
-                if span:
-                    self._set_text(plain[: len(plain) - span])
-                    return True
-                return False
-            return False  # 普通退格交给 NSTextView 自己删一个字
-
-        # Tab 分两种粒度：
-        #   Tab        —— 接一个词/字（tok.next_unit），连按逐个接，像逐字敲出来
-        #   Shift+Tab  —— 一次接完剩下的（原来的行为）
-        # 候选列表（_pick）优先于补全，两个粒度都先接受选中的那一行。
-        if code == _TAB and not cmd:
-            if self._pick is not None:
-                self._take_pick()
-                return True
-            if not self._suffix:
-                return False
-            if shift:
-                self._set_text(self._plain() + self._suffix)
-                return True
-            plain = self._plain()
-            full_text = plain + self._suffix
-            cut = tok.next_unit(full_text, len(plain))
-            if cut <= len(plain):
-                self._set_text(full_text)
-            else:
-                self._set_text(full_text[:cut])
-            return True
-        if code in _RETURN:
-            marked = bool(self.slip is not None and self.slip.hasMarkedText())
-            action = return_key_action(
-                shift=shift,
-                cmd=cmd,
-                marked=marked,
-                has_pick=self._pick is not None,
-                repeat=bool(event.isARepeat()),
-            )
-            if action in (RETURN_NEWLINE, RETURN_IME):
-                # 交给输入法和 NSTextView：换行照旧；未上屏的字母由输入法确认。
-                # ime 不启动计时；万一之前已经架起过计时也撤掉，绝不抢这一下。
-                if action == RETURN_IME:
-                    self._cancel_return_hold()
-                return False
-            if action == RETURN_SEND:
-                self.send()
-                return True
-            if action == RETURN_PICK:
-                self._take_pick()
-                return True
-            # 草稿态 + 菜单里有高亮 + 输入框为空 → 进入该模板
-            if (
-                self._template is None
-                and self._template_pick is not None
-                and self._template_pick < len(self._template_names)
-                and not self._plain().strip()
-                and not marked
-            ):
-                if self.enter_template(self._template_names[self._template_pick]):
-                    return True
-            if action == RETURN_IGNORE:
-                # 按住连发：不重新计时，也不重复送出。
-                return True
-            # arm：按下不算送出，记下「还按着」，0.4 秒后到点才送。
-            if not self._return_held:
-                self._return_held = True
-                self.performSelector_withObject_afterDelay_(
-                    "returnHeld", None, _RETURN_HOLD
-                )
-            return True
+        logger.debug("palette: 未知能力动作 %r", action)
         return False
+
+    def _nav_pick(self, delta):
+        """在候选行间移动高亮。"""
+        if not self._rows:
+            return
+        if self._pick is None:
+            self._pick = 0 if delta > 0 else len(self._rows) - 1
+        else:
+            self._pick = max(0, min(len(self._rows) - 1, self._pick + delta))
+        self._refresh_rows()
+
+    def _delete_span(self):
+        """⌥⌫：按「词或字」删一段。只处理光标在末尾的情形。"""
+        plain = self._plain()
+        span = tok.delete_span(plain)
+        if not span:
+            return False
+        self._set_text(plain[: len(plain) - span])
+        return True
+
+    def _accept_next_unit(self):
+        """Tab 接一个词/字（连按逐个接，像逐字敲出来）。"""
+        if not self._suffix:
+            return False
+        plain = self._plain()
+        full_text = plain + self._suffix
+        cut = tok.next_unit(full_text, len(plain))
+        if cut <= len(plain):
+            self._set_text(full_text)
+        else:
+            self._set_text(full_text[:cut])
+        return True
+
+    def _send_with_hold(self):
+        """回车送出。按住连发不重复送，短按留出输入法确认的余地。
+
+        「长按才送」是早期为中文输入法做的保护；现在输入法未上屏时
+        能力层已经拦下（has_marked 时 PASS），这里只处理按住连发。
+        """
+        if self._return_held:
+            return
+        self._return_held = True
+        self.performSelector_withObject_afterDelay_(
+            "returnHeld", None, _RETURN_HOLD
+        )
 
     # ── 模板模式 ──────────────────────────────────────────────
 
@@ -1869,17 +1875,13 @@ class Palette(NSObject):
                 _start, query = found
                 self._rows = snippets.match_rows(query, table)[: pipe.ROW_CAP]
         else:
-            # 片段由 `;查询词` 触发。没有查询词时**不显示**片段列表——
-            # 旧实现把全文当查询词，于是随便打字都会冒出一堆候选。
-            found = self._snippet_query_range()
-            snips = []
-            if found is not None:
-                _start, query = found
-                snips = snippets.match_rows(query, table)
-            # 补全（接下一句）是另一回事，与片段分开展示：
-            # 片段在前（人主动要的），补全在后。
-            hints = pipe.suggest(plain, self._target[1] if self._target else "")
-            self._rows = (snips + hints)[: pipe.ROW_CAP]
+            # 候选行由各能力自己贡献，不在这里写 if 分支。
+            # 顺序 = 能力优先级：片段在前（人主动要的），补全在后。
+            # 「模板里能不能用片段」这类问题因此不再需要特殊判断——
+            # 片段能力只要可用就会贡献行，跟在不在模板里无关。
+            self._rows = self._capabilities.collect_rows(self._snapshot_when())[
+                : pipe.ROW_CAP
+            ]
         self._suffix = self._completion_suffix(plain)
         if self._pick is not None and not (0 <= self._pick < len(self._rows)):
             self._pick = None

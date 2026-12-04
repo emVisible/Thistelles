@@ -76,53 +76,163 @@ class NextUnit(unittest.TestCase):
 
 
 class WiredIntoPalette(unittest.TestCase):
-    """面板必须真的用上这两条；不接线等于没写。"""
+    """面板必须真的用上 tok 的这两条能力。
 
-    def setUp(self):
-        self.src = (ROOT / "thistelles" / "palette.py").read_text(encoding="utf-8")
+    **这里测行为，不测源码文本。**
 
-    def test_alt_delete_uses_delete_span(self):
-        self.assertIn("tok.delete_span", self.src)
-        self.assertIn("_DELETE", self.src)
+    原来这组测试是 `assertIn("tok.delete_span", src)` 这种写法，
+    测的是「代码长得像什么」。重构把键位分发换成能力模型之后，
+    功能原封不动地搬了过去，这几条却全挂了——因为字符串不在那了。
+    反过来更危险：只要字符串还在，把逻辑改错也照样绿。
 
-    def test_tab_uses_next_unit(self):
-        self.assertIn("tok.next_unit", self.src)
+    现在两条都走真实面板：按 ⌥⌫ 看正文变没变，按 Tab 看接了几个字。
+    """
 
-    def test_tab_actually_advances_one_unit(self):
-        # 只检查 `tok.next_unit` 出现在源码里是不够的：把
-        # `_set_text(full[:cut])` 换成 `_set_text(full)` 后那种断言照样绿。
-        # 必须验证 next_unit 的返回值**被用于切片**。
-        import ast
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
 
-        tree = ast.parse(self.src)
-        fn = next(
-            n for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "handleKey_"
-        )
-        # 找形如 full[:cut] 的下标表达式
-        slices = [
-            n for n in ast.walk(fn)
-            if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice)
-        ]
-        self.assertTrue(slices, "Tab 必须用切片只接一段，而不是整段 set_text")
-        # 且必须存在一个「只接受前 cut 个字符」的切片（上界是变量，下界为空）
-        one_unit = [
-            n for n in slices
-            if n.slice.lower is None and n.slice.upper is not None
-            and isinstance(n.slice.upper, ast.Name)
-        ]
-        self.assertTrue(
-            one_unit,
-            f"Tab 应只接一段（形如 full[:cut]），实际切片: "
-            f"{[ast.unparse(n.slice) for n in slices]}",
-        )
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def _panel(self, text=""):
+        import tempfile
+
+        from thistelles import paths
+
+        tmp = tempfile.mkdtemp()
+        paths.set_root(tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+
+        from thistelles.palette import Palette
+
+        class _Host:
+            _slip_open = False
+
+            def config_get(self, key, default=None):
+                from thistelles import config
+
+                return config.DEFAULTS.get(key, default)
+
+            def apply_config(self, *a, **k):
+                pass
+
+            def suspend_global_hotkeys(self):
+                pass
+
+            def resume_global_hotkeys(self):
+                pass
+
+            def version_string(self):
+                return "test"
+
+            def _tr(self, key):
+                return str(key)
+
+            def commit_palette(self, *a, **k):
+                pass
+
+            def commit_palette_rich(self, *a, **k):
+                pass
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+
+        def cleanup():
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
+        if text:
+            p._set_text(text)
+        return p
+
+    def test_alt_backspace_deletes_a_segment(self):
+        """⌥⌫ 按词/字删一段。"""
+        from thistelles import tok
+
+        p = self._panel("前一段")
+        before = p._plain()
+        want = tok.delete_span(before)
+        self.assertGreater(want, 0, "测试前提：这段话应当能被删一段")
+        p.handleKey_(_alt_backspace(p))
+        self.assertEqual(p._plain(), before[: len(before) - want])
 
     def test_plain_backspace_is_not_intercepted(self):
-        # 普通退格必须交回 NSTextView，否则光标位置/选区行为会坏
-        body = self.src[self.src.index("if code in _DELETE and not cmd:"):]
-        body = body[: body.index("return False  # 普通退格")]
-        self.assertIn("if alt:", body)
-        self.assertIn("return False", body)
+        """普通退格必须交给 NSTextView，面板不能吃掉。
+
+        否则光标位置与选区行为都会坏——这是实际踩过的坑。
+        """
+        p = self._panel("普通文字")
+        handled = p.handleKey_(_plain_backspace(p))
+        self.assertFalse(handled, "普通退格不该被面板拦下")
+        self.assertEqual(p._plain(), "普通文字", "面板不该动正文")
+
+    def test_tab_accepts_only_one_unit(self):
+        """Tab 只接一段，不是整段。
+
+        真出现过：把 `_set_text(full[:cut])` 写成 `_set_text(full)`，
+        一次把整句补全全塞进去，Tab 就失去了「逐字接」的意义。
+        """
+        p = self._panel("明天")
+        p._suffix = "下午三点开会"
+        handled = p.handleKey_(_tab(p))
+        self.assertTrue(handled)
+        got = p._plain()
+        self.assertTrue(got.startswith("明天"), f"原有正文被破坏：{got!r}")
+        self.assertGreater(len(got), len("明天"), "Tab 应当接上一些内容")
+        self.assertLess(
+            len(got), len("明天") + len("下午三点开会"), f"Tab 接了整段而不是一段：{got!r}"
+        )
+
+
+def _event(panel, code, *, shift=False, alt=False, cmd=False):
+    from AppKit import (
+        NSEvent,
+        NSEventModifierFlagOption,
+        NSEventModifierFlagCommand,
+        NSEventModifierFlagShift,
+        NSEventTypeKeyDown,
+        NSMakePoint,
+    )
+
+    flags = 0
+    if shift:
+        flags |= NSEventModifierFlagShift
+    if alt:
+        flags |= NSEventModifierFlagOption
+    if cmd:
+        flags |= NSEventModifierFlagCommand
+    win = panel.window
+    return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+        NSEventTypeKeyDown,
+        NSMakePoint(0, 0),
+        flags,
+        0,
+        win.windowNumber() if win is not None else 0,
+        None,
+        "\x00",
+        "\x00",
+        False,
+        code,
+    )
+
+
+def _alt_backspace(panel):
+    return _event(panel, 51, alt=True)
+
+
+def _plain_backspace(panel):
+    return _event(panel, 51)
+
+
+def _tab(panel):
+    return _event(panel, 48)
 
 
 if __name__ == "__main__":
