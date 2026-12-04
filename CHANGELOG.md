@@ -2,6 +2,27 @@ Changelog
 
 ## [Unreleased]
 
+### Added（Map 的 MCP server 与配套 skill）
+
+- `thistelles-map` 命令：MCP server，JSON-RPC 2.0 over stdio。三个工具：
+  `map_screen`（读界面文字）、`map_capture`（返回 PNG）、`map_recent`（列缓存）
+- **工具失败走 `isError: true` 而不是 JSON-RPC 错误**——模型能看见原因并自行
+  修正；协议错误（未知工具/方法）才走 error 码。这两类混了会让模型只收到一个
+  异常、什么都学不到
+- stdio 协议要点：通知不回包（回 `initialized` 是经典 bug）；坏 JSON 行跳过
+  不中断；stdout 只走协议，日志一律 stderr
+- `skills/thistelles-map/SKILL.md`：告诉模型**什么时候该调**。只装 MCP 不装
+  skill，工具会挂在列表里没人用
+- 接入说明与权限排查：`docs/map-mcp.md`
+
+### 权限的现实约束（写在这里免得下次重踩）
+
+MCP server 是客户端启动的**独立进程**，它的屏幕录制权限属于那个客户端
+（终端 / Claude Code），不一定和 Thistelles 应用一样。所以客户端没权限时，
+工具会返回「读不到屏幕」——那是权限问题，不是 bug。排查顺序写在
+`docs/map-mcp.md`。
+
+
 ### Added（Map 接进应用主体）
 
 - 新增快捷键 `cmd+shift+.`（可在设置里改）：抓当前窗口截图落盘 + 屏幕上一行状态。

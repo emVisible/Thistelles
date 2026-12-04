@@ -69,6 +69,7 @@ def run(
     vision_level: str = runtime.VISION_FAST,
     cache_max_bytes: int = cache.DEFAULT_MAX_BYTES,
     rect: tuple[float, float, float, float] | None = None,
+    app: str | None = None,
 ) -> runtime.MapOutcome:
     """跑一次 Map。
 
@@ -99,9 +100,22 @@ def run(
         )
     else:
         windows = capture.list_windows()
-        window = runtime.pick_window(
-            windows, self_pid=self_pid, mouse=capture.mouse_location()
-        )
+        if app:
+            # 按名字挑指定的应用。找不到就退回到正常选窗，而不是报错——
+            # 名字是模糊的（"Chrome" vs "Google Chrome"），硬失败会很烦。
+            wanted = app.strip().lower()
+            matched = [w for w in windows if wanted in w.app.lower()]
+            window = runtime.pick_window(
+                matched, self_pid=self_pid, mouse=None
+            ) if matched else None
+            if window is None:
+                window = runtime.pick_window(
+                    windows, self_pid=self_pid, mouse=capture.mouse_location()
+                )
+        else:
+            window = runtime.pick_window(
+                windows, self_pid=self_pid, mouse=capture.mouse_location()
+            )
         if window is None:
             outcome = runtime.failure_status(runtime.REASON_NO_WINDOW)
             outcome.elapsed_ms = elapsed_ms()

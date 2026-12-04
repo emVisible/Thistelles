@@ -39,6 +39,8 @@ Issues = "https://github.com/emVisible/Thistelles/issues"
 
 [project.scripts]
 thistelles = "thistelles.cli:entry"
+# MCP server 单独一个命令：客户端配置里直接写这个，不用 `python -m`。
+thistelles-map = "thistelles.map.mcp_server:main"
 
 [build-system]
 requires = ["setuptools>=64"]
