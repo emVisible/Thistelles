@@ -102,20 +102,30 @@ class PinnedImage:
         return True
 
     def _glow_in(self):
-        """边缘发光：从亮到淡，0.9 秒。
+        """边缘发光：亮起 → 停一下 → 淡出。
 
-        为什么选边缘而不是整窗淡入：整窗淡入会让图「从无到有」，
-        而人刚框完那块地方，需要的是确认「就是这里」——
-        一圈亮边正好指认位置，也不遮住图本身。
+        用 Core Animation 做真过渡，不是「等 0.55 秒然后一下切到 0」。
+        三段参数：
+
+        - 起：0.14s 从全透明升到亮（easeOut，快速到位）
+        - 停：0.35s 保持亮（人来得及看清是哪一块）
+        - 落：0.65s 淡到 0（easeInEaseOut，收得柔和）
+
+        为什么选边缘而不是整窗淡入：人刚框完那块地方，需要的是确认
+        「就是这里」——一圈亮边正好指认位置，也不遮住图本身。
         """
         win = self.window
         if win is None:
             return
         try:
             from AppKit import NSColor
+            from Quartz import (
+                CABasicAnimation,
+                CAMediaTimingFunction,
+                kCAMediaTimingFunctionEaseInEaseOut,
+                kCAMediaTimingFunctionEaseOut,
+            )
 
-            win.setHasShadow_(True)
-            # 借窗口阴影做发光：临时把阴影加浓、着色
             view = win.contentView()
             if view is None:
                 return
@@ -123,64 +133,51 @@ class PinnedImage:
             layer = view.layer()
             if layer is None:
                 return
+
+            color = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                0.61, 0.56, 0.94, 0.95
+            ).CGColor()
+            clear = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                0.61, 0.56, 0.94, 0.0
+            ).CGColor()
+
             layer.setBorderWidth_(2.0)
-            layer.setBorderColor_(
-                NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                    0.61, 0.56, 0.94, 0.95
-                ).CGColor()
-            )
             layer.setCornerRadius_(2.0)
-            self._glow_layer = layer
-            # 用线程定时器淡出。不用 performSelector_withObject_afterDelay_：
-            # 那是 NSObject 的 selector 机制，本类是普通 Python 类，
-            # 调用后会因方法名不匹配而静默失败。
-            import threading
+            layer.setBorderColor_(clear)
 
-            def _fade():
-                self._fade_glow()
+            fade_in = CABasicAnimation.animationWithKeyPath_("borderColor")
+            fade_in.setFromValue_(clear)
+            fade_in.setToValue_(color)
+            fade_in.setDuration_(0.14)
+            fade_in.setTimingFunction_(
+                CAMediaTimingFunction.functionWithName_(kCAMediaTimingFunctionEaseOut)
+            )
+            fade_in.setFillMode_("forwards")
+            fade_in.setRemovedOnCompletion_(False)
+            layer.addAnimation_forKey_(fade_in, "ttGlowIn")
 
-            timer = threading.Timer(0.55, _fade)
-            timer.daemon = True
-            timer.start()
+            fade_out = CABasicAnimation.animationWithKeyPath_("borderColor")
+            fade_out.setFromValue_(color)
+            fade_out.setToValue_(clear)
+            fade_out.setDuration_(0.65)
+            fade_out.setBeginTime_(
+                __import__("Quartz").CACurrentMediaTime() + 0.49
+            )
+            fade_out.setTimingFunction_(
+                CAMediaTimingFunction.functionWithName_(
+                    kCAMediaTimingFunctionEaseInEaseOut
+                )
+            )
+            fade_out.setFillMode_("forwards")
+            fade_out.setRemovedOnCompletion_(False)
+            layer.addAnimation_forKey_(fade_out, "ttGlowOut")
         except Exception:
             logger.debug("pin: glow failed", exc_info=True)
-            self._glow_layer = None
-
-    def _fade_glow(self):
-        """在主线程把边框透明度收到 0。"""
-        layer = getattr(self, "_glow_layer", None)
-        if layer is None:
-            return
-        self._glow_layer = None
-        try:
-            from AppKit import NSColor
-
-            def apply():
-                try:
-                    layer.setBorderWidth_(0.0)
-                    layer.setBorderColor_(
-                        NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                            0.61, 0.56, 0.94, 0.0
-                        ).CGColor()
-                    )
-                except Exception:
-                    pass
-
-            # AppKit 的图层属性只能在主线程改
-            try:
-                from PyObjCTools import AppHelper
-
-                AppHelper.callAfter(apply)
-            except Exception:
-                apply()
-        except Exception:
-            logger.debug("pin: fade failed", exc_info=True)
 
     def image_size(self):
-        """原图的像素尺寸，用来给缩放设上限（不超过原始像素，避免放大后糊）。"""
+        """原图像素尺寸。给缩放设上限用（不超过原始像素，避免放大后糊）。"""
         try:
             from AppKit import NSImage
-
             from Foundation import NSData
 
             data = NSData.dataWithBytes_length_(self.png, len(self.png))
@@ -193,26 +190,11 @@ class PinnedImage:
             return None
 
     def copy_to_clipboard(self) -> bool:
-        """复制当前这张图。成功时窗口闪一下白边作反馈。"""
+        """复制当前这张图。成功时边缘再亮一下作反馈。"""
         ok = copy_png_to_clipboard(self.png)
         if ok:
-            self._flash()
+            self._glow_in()
         return ok
-
-    def _flash(self):
-        """短暂加一层白色边框，告诉人「已经复制了」。
-
-        为什么不用通知：贴图常常连着复制好几张，通知会刷屏；
-        而图就在眼前，边框闪一下是最短路径的反馈。
-        """
-        win = self.window
-        if win is None:
-            return
-        try:
-            win.setHasShadow_(False)
-            win.setHasShadow_(True)
-        except Exception:
-            pass
 
     def _window_origin(self, size) -> tuple[float, float]:
         """窗口该摆在哪。
