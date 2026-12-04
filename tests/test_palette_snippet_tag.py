@@ -298,3 +298,183 @@ def _esc_event(panel):
         False,
         53,
     )
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class TagActuallyDraws(unittest.TestCase):
+    """tag 的绘制路径必须真的跑一遍。
+
+    这条测试存在的理由是**一次真实闪退**：`_draw_tag_backgrounds` 里用了
+    `NSBezierPath` 但忘了导入。平时不报错，一旦正文里有 tag 就触发重绘，
+    绘制回调里抛 NameError → PyObjC 转成 ObjC 异常 → NSApplication
+    的 _crashOnException 直接 SIGTRAP，整个应用闪退，日志里一个字都没有。
+
+    **只测「tag 属性存在」是不够的**——属性对了但画不出来，一样崩。
+    所以这里真的把 drawRect_ 调一遍。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import snippets
+
+        snippets.save_snippet(";addr", "北京市朝阳区建国路 88 号")
+
+    def _panel_with_tag(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        p._set_text(";addr")
+        p.slip.setSelectedRange_((len(p._plain()), 0))
+        p._refresh_rows()
+        p._pick = 0
+        p._take_pick()
+        return p
+
+    def test_draw_does_not_raise_with_tag(self):
+        """有 tag 时绘制不能抛异常——这条能抓住「忘了导入」这类问题。"""
+        p = self._panel_with_tag()
+        slip = p.slip
+        try:
+            slip.drawRect_(slip.bounds())
+        except Exception as exc:  # noqa: BLE001
+            self.fail(f"绘制 tag 时抛异常，真实环境会闪退：{type(exc).__name__}: {exc}")
+
+    def test_draw_does_not_raise_without_tag(self):
+        """没有 tag 时也要能画（空面板是常态）。"""
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        slip = p.slip
+        try:
+            slip.drawRect_(slip.bounds())
+        except Exception as exc:  # noqa: BLE001
+            self.fail(f"空面板绘制抛异常：{type(exc).__name__}: {exc}")
+
+    def test_every_name_in_draw_path_is_imported(self):
+        """静态兜底：绘制方法里用到的 AppKit 名字必须都已导入。
+
+        比 test_draw_does_not_raise 更早发现问题——它连「当前正好没走到
+        那一行」的情况也能抓住。
+        """
+        import ast
+        from pathlib import Path as _P
+
+        src = _P("thistelles/palette.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for a in node.names:
+                    imported.add(a.asname or a.name.split(".")[0])
+
+        # 找 _draw_tag_backgrounds 这个方法体
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "_draw_tag_backgrounds":
+                names = {
+                    n.id
+                    for n in ast.walk(node)
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                }
+                appkit_like = {n for n in names if n.startswith("NS") and len(n) > 4}
+                missing = appkit_like - imported
+                self.assertEqual(
+                    missing, set(), f"_draw_tag_backgrounds 用了没导入的名字：{missing}"
+                )
+                return
+        self.fail("没找到 _draw_tag_backgrounds")
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class DrawFailuresDoNotCrash(unittest.TestCase):
+    """装饰性绘制出错不许把应用带走。
+
+    真实教训：`NSBezierPath` 忘导入 → 绘制回调抛 NameError →
+    PyObjC 转 ObjC 异常 → NSApplication._crashOnException → SIGTRAP。
+    整应用闪退，用户正在写的正文全没了。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import snippets
+
+        snippets.save_snippet(";addr", "北京市朝阳区")
+
+    def _panel_with_tag(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        p._set_text(";addr")
+        p.slip.setSelectedRange_((len(p._plain()), 0))
+        p._refresh_rows()
+        p._pick = 0
+        p._take_pick()
+        return p
+
+    def test_tag_background_failure_is_contained(self):
+        """tag 背景绘制抛异常时必须被吞掉，drawRect_ 仍然正常返回。"""
+        p = self._panel_with_tag()
+        slip = p.slip
+
+        def boom():
+            raise RuntimeError("模拟绘制失败")
+
+        slip._draw_tag_backgrounds = boom
+        try:
+            slip.drawRect_(slip.bounds())
+        except Exception as exc:  # noqa: BLE001
+            self.fail(f"装饰绘制异常逃出来了，真实环境会闪退：{type(exc).__name__}: {exc}")
+
+    def test_overlay_failure_is_contained(self):
+        """占位符/后缀绘制失败也不许崩。"""
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        slip = p.slip
+
+        def boom(*_a, **_k):
+            raise RuntimeError("模拟装饰失败")
+
+        slip._draw_overlays = boom
+        try:
+            slip.drawRect_(slip.bounds())
+        except Exception as exc:  # noqa: BLE001
+            self.fail(f"装饰异常逃出来了：{type(exc).__name__}: {exc}")
+
+    def test_text_survives_draw_failure(self):
+        """最要紧的一条：画崩了，正文必须还在。"""
+        p = self._panel_with_tag()
+        before = p._plain()
+        slip = p.slip
+        slip._draw_tag_backgrounds = lambda: (_ for _ in ()).throw(RuntimeError("x"))
+        slip.drawRect_(slip.bounds())
+        self.assertEqual(p._plain(), before, "绘制失败不该影响正文")

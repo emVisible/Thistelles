@@ -12,6 +12,7 @@ from AppKit import (
     NSApplication,
     NSApplicationActivationPolicyAccessory,
     NSBackingStoreBuffered,
+    NSBezierPath,
     NSButton,
     NSColor,
     NSFloatingWindowLevel,
@@ -259,15 +260,38 @@ class SlipText(NSTextView):
         return True
 
     def drawRect_(self, rect):
-        # tag 背景画在文字下面，所以先画背景再让 super 画字。
-        self._draw_tag_backgrounds()
+        """绘制入口。
+
+        **装饰性绘制全部包在 try 里**，只有 super 必须跑。
+
+        理由是一次真实闪退：`_draw_tag_backgrounds` 里用了 `NSBezierPath`
+        却忘了导入。绘制回调里抛出的异常会被 PyObjC 转成 ObjC 异常，
+        NSApplication 直接 _crashOnException → SIGTRAP，整个应用没了，
+        日志里一个字都没有。
+
+        自定义装饰画不出来顶多不好看，不该让人丢失正在写的正文。
+        super 不包——它的异常是真问题，得暴露出来。
+        """
+        try:
+            self._draw_tag_backgrounds()
+        except Exception:
+            logger.exception("palette: tag 背景绘制失败")
         objc.super(SlipText, self).drawRect_(rect)
         owner = self.palette
         if owner is None:
             return
+        try:
+            self._draw_overlays(owner)
+        except Exception:
+            logger.exception("palette: 装饰绘制失败")
+
+    def _draw_overlays(self, owner):
+        """占位符与灰色后缀。与正文无关的装饰，失败不影响可用性。"""
         text = str(self.string() or "")
         if not text:
-            self._paint_text(getattr(owner, "_placeholder", ""), self._origin_point(), owner._dim)
+            self._paint_text(
+                getattr(owner, "_placeholder", ""), self._origin_point(), owner._dim
+            )
             return
         suffix = getattr(owner, "_suffix", "") or ""
         if not suffix:
