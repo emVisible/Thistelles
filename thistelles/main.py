@@ -422,6 +422,9 @@ class VoiceInputApp(rumps.App):
         elif key == "map_cache_max_bytes":
             # 同上。改小后下一次 Map 会顺手 prune。
             cfg.save(self._config)
+        elif key == "map_quality":
+            # 无注册期副作用：map_runner.run 每次调用时直读。
+            cfg.save(self._config)
         elif key == "mode":
             cfg.save(self._config)
             threading.Thread(
@@ -607,6 +610,7 @@ class VoiceInputApp(rumps.App):
                 cache_max_bytes=int(self._config.get("map_cache_max_bytes") or 0)
                 or 209715200,
                 rect=rect,
+                quality=str(self._config.get("map_quality") or "screen"),
             )
         except Exception:
             logger.exception("map: run failed")

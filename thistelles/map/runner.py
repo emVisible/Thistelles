@@ -70,6 +70,7 @@ def run(
     cache_max_bytes: int = cache.DEFAULT_MAX_BYTES,
     rect: tuple[float, float, float, float] | None = None,
     app: str | None = None,
+    quality: str = "screen",
 ) -> runtime.MapOutcome:
     """跑一次 Map。
 
@@ -120,7 +121,9 @@ def run(
             outcome = runtime.failure_status(runtime.REASON_NO_WINDOW)
             outcome.elapsed_ms = elapsed_ms()
             return outcome
-        grabbed = capture.grab_window(window)
+        grabbed = capture.grab_window(
+            window, scale=capture.quality_scale(quality)
+        )
     if grabbed is None:
         outcome = runtime.failure_status(runtime.REASON_NO_SCREEN_PERMISSION)
         outcome.elapsed_ms = elapsed_ms()

@@ -22,9 +22,12 @@ logger = logging.getLogger(__name__)
 MIN_SCALE = 0.1
 MAX_SCALE = 4.0
 
-# 贴图层级。25 = NSStatusWindowLevel：与菜单栏同层，切换应用 / 全屏时不被盖住。
-# 再高（如 screensaver 1000）会盖住系统弹窗，太过。
-PIN_LEVEL = 25
+# 贴图层级。
+#
+# 实测 25（NSStatusWindowLevel）不够：切到全屏应用时会被盖住。
+# 1000 是 NSScreenSaverWindowLevel，那是系统弹窗的层，太高。
+# 取 999：在绝大多数应用窗口之上，又不越到系统弹窗那一层。
+PIN_LEVEL = 999
 
 
 class PinnedImage:
@@ -46,11 +49,10 @@ class PinnedImage:
         try:
             from AppKit import (
                 NSImage,
-                NSPanel,
                 NSMakeRect,
                 NSBackingStoreBuffered,
-                NSScreen,
-                NSView,
+                NSWindow,
+                NSWindowStyleMaskBorderless,
             )
         except ImportError:
             logger.debug("pin: AppKit 不可用")
@@ -64,10 +66,12 @@ class PinnedImage:
             return False
 
         x, y = self._window_origin(size)
-        win = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        # 用 NSWindow 而不是 NSPanel，且 styleMask 给 Borderless。
+        # NSPanel + styleMask 0 实测 canBecomeKey=False，会被系统当成「非交互窗」，
+        # 层级再高也可能被别的应用压住；Borderless 的 NSWindow 行为更可预测。
+        win = _pin_window_class().alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(x, y, size.width, size.height),
-            # 无边框但可拖动：靠 mouseDragged 自己实现，不依赖标题栏
-            0,
+            NSWindowStyleMaskBorderless,
             NSBackingStoreBuffered,
             False,
         )
@@ -82,6 +86,10 @@ class PinnedImage:
             1 | 256  # canJoinAllSpaces | fullScreenAuxiliary
         )
 
+        # 必须让窗口能成为 key/main，否则鼠标点击和拖动都进不来。
+        # Borderless 的 NSWindow 默认两者都是 False（实测），
+        # 结果是「看得到图但点不动」——和早先遮罩拖不动是同一类症状。
+        win.setAcceptsMouseMovedEvents_(True)
         view = _pin_view_class().alloc().initWithFrame_(((0, 0), size))
         if view is None:
             return False
@@ -187,6 +195,33 @@ def _default_origin(size) -> tuple[float, float]:
         return (max(0.0, min(x, 2560 - size.width)), max(0.0, min(y, screen_h - size.height)))
     except Exception:
         return (200.0, 200.0)
+
+
+_PIN_WINDOW_CLASS = None
+
+
+def _pin_window_class():
+    """能成为 key 的无边框窗口。
+
+    Borderless 的 NSWindow 默认 `canBecomeKeyWindow` 是 False（实测），
+    于是鼠标点击/拖动进不来——「看得到图但点不动」。
+    子类化并返回 True 是最小且可靠的修法。
+    """
+    global _PIN_WINDOW_CLASS
+    if _PIN_WINDOW_CLASS is not None:
+        return _PIN_WINDOW_CLASS
+    import objc
+    from AppKit import NSWindow
+
+    class _PinWindow(NSWindow):
+        def canBecomeKeyWindow(self):
+            return True
+
+        def canBecomeMainWindow(self):
+            return True
+
+    _PIN_WINDOW_CLASS = _PinWindow
+    return _PinWindow
 
 
 _PIN_VIEW_CLASS = None

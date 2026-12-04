@@ -20,6 +20,10 @@ def add(text: str, history_limit: int = 100):
     pinned = [e for e in entries if e.get("pinned")]
     rest = [e for e in entries if not e.get("pinned")]
     rest.insert(0, entry)
+    if history_limit <= 0:
+        # 0 = 不限制。边开发边测试时，历史被悄悄裁掉比文件变大糟糕得多。
+        _save(pinned + rest)
+        return
     keep_rest = rest[: max(0, history_limit - len(pinned))]
     _save(pinned + keep_rest)
 

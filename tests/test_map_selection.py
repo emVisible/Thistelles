@@ -279,3 +279,46 @@ class PinBehavior(unittest.TestCase):
         self.assertTrue(p.show())
         self.addCleanup(p.close)
         self.assertTrue(p.copy_to_clipboard())
+
+
+    def test_pin_window_can_become_key(self):
+        """看得到图但点不动 = 窗口不能成 key。Borderless 默认就是 False。"""
+        from thistelles.map import pin
+
+        p = pin.PinnedImage(self._png())
+        self.assertTrue(p.show())
+        self.addCleanup(p.close)
+        self.assertTrue(p.window.canBecomeKeyWindow(), "贴图必须能接收点击")
+        self.assertTrue(p.window.canBecomeMainWindow())
+
+    def test_pin_level_above_normal_apps(self):
+        # 25（status window）实测会被全屏应用盖住；999 才压得住绝大多数窗口
+        from thistelles.map import pin
+
+        self.assertGreaterEqual(pin.PIN_LEVEL, 25)
+        p = pin.PinnedImage(self._png())
+        self.assertTrue(p.show())
+        self.addCleanup(p.close)
+        self.assertEqual(p.window.level(), pin.PIN_LEVEL)
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class CaptureSharpness(unittest.TestCase):
+    """Retina 屏上「点」和「像素」是两回事，混了图就发虚。"""
+
+    def test_quality_scale(self):
+        from thistelles.map import capture
+
+        self.assertEqual(capture.quality_scale("point"), 1.0)
+        self.assertEqual(capture.quality_scale("half"), 0.5)
+        # screen 跟随屏幕倍率，本机 Retina 是 2
+        self.assertGreaterEqual(capture.quality_scale("screen"), 1.0)
+
+    def test_pixel_size_multiplies_by_scale(self):
+        from thistelles.map import capture
+        from thistelles.map.runtime import WindowInfo
+
+        w = WindowInfo(pid=1, app="x", title="", x=0, y=0, width=1000, height=600)
+        self.assertEqual(capture._pixel_size(w, 1.0), (1000, 600))
+        self.assertEqual(capture._pixel_size(w, 2.0), (2000, 1200))
+        self.assertEqual(capture._pixel_size(w, 0.5), (500, 300))

@@ -75,5 +75,29 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(hist.load(), [])
 
 
+    def test_zero_limit_keeps_everything(self):
+        """0 = 不限制。开发/测试期历史被静默裁掉比文件变大糟糕得多。"""
+        for i in range(150):
+            hist.add(f"第{i}条", 0)
+        self.assertEqual(len(hist.load()), 150)
+
+    def test_limit_still_works_when_set(self):
+        for i in range(120):
+            hist.add(f"第{i}条", 100)
+        self.assertEqual(len(hist.load()), 100)
+
+    def test_pinned_never_dropped_even_at_limit(self):
+        hist.add("置顶的", 100)
+        hist.pin(0) if hasattr(hist, "pin") else None
+        # 直接改 pinned 标记，绕开可能的 API 差异
+        entries = hist.load()
+        entries[0]["pinned"] = True
+        hist._save(entries)
+        for i in range(105):
+            hist.add(f"第{i}条", 100)
+        kept = hist.load()
+        self.assertTrue(any(e.get("pinned") for e in kept), "置顶项不该被裁掉")
+
+
 if __name__ == "__main__":
     unittest.main()

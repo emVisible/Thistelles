@@ -215,6 +215,47 @@ def grab_window_png(window: WindowInfo, *, timeout_s: float = 3.0) -> bytes | No
     return got[0] if got else None
 
 
+def _screen_scale() -> float:
+    """主屏的物理倍率（Retina 通常是 2）。
+
+    拿不到时返回 1，宁可少一层清晰度也不要猜 2 导致图被放大失真。
+    """
+    try:
+        from AppKit import NSScreen
+
+        screen = NSScreen.mainScreen()
+        if screen is None:
+            return 1.0
+        return float(screen.backingScaleFactor() or 1.0)
+    except Exception:
+        return 1.0
+
+
+# 清晰度档位。值是相对于屏幕点的倍率：
+# screen → 乘 backingScaleFactor（Retina 上 2x）
+# point  → 1x
+# half   → 0.5x
+QUALITY_SCREEN = "screen"
+QUALITY_POINT = "point"
+QUALITY_HALF = "half"
+QUALITIES = (QUALITY_SCREEN, QUALITY_POINT, QUALITY_HALF)
+
+
+def quality_scale(quality: str) -> float:
+    """清晰度档 → 相对屏幕点的倍率。"""
+    if quality == QUALITY_POINT:
+        return 1.0
+    if quality == QUALITY_HALF:
+        return 0.5
+    return _screen_scale()  # screen
+
+
+def _pixel_size(window: WindowInfo, scale: float | None = None) -> tuple[int, int]:
+    """窗口的点尺寸 → 截图像素尺寸。"""
+    s = _screen_scale() if scale is None else scale
+    return (max(1, int(round(window.width * s))), max(1, int(round(window.height * s))))
+
+
 def _match_scwindow(content: Any, window: WindowInfo) -> Any | None:
     """把我们的 WindowInfo 对应到 ScreenCaptureKit 的 SCWindow。
 
@@ -246,7 +287,8 @@ def _match_scwindow(content: Any, window: WindowInfo) -> Any | None:
     return None
 
 
-def _grab_independent(window: WindowInfo, content: Any, timeout_s: float) -> tuple[bytes, float] | None:
+def _grab_independent(window: WindowInfo, content: Any, timeout_s: float,
+                      scale: float | None = None) -> tuple[bytes, float] | None:
     """只抓这一个窗口的图层，不受遮挡影响。
 
     这是**首选**做法。之前用「全屏抓 + 裁剪」，实测被挡住的窗口有 100% 的
@@ -265,8 +307,12 @@ def _grab_independent(window: WindowInfo, content: Any, timeout_s: float) -> tup
         logger.debug("capture: independent filter failed", exc_info=True)
         return None
     cfg = ScreenCaptureKit.SCStreamConfiguration.alloc().init()
-    cfg.setWidth_(int(window.width))
-    cfg.setHeight_(int(window.height))
+    # 关键：width/height 是**像素**，而 window.width 是**点**。
+    # Retina 屏 1 点 = 2 像素，直接传点只抓到一半分辨率——贴出来的图发虚。
+    # 乘上屏幕的 backingScaleFactor 才是原生像素。
+    pixel_w, pixel_h = _pixel_size(window, scale)
+    cfg.setWidth_(pixel_w)
+    cfg.setHeight_(pixel_h)
 
     sem, wait = _wait(timeout_s)
     lib = _dispatch()
@@ -295,7 +341,8 @@ def _grab_independent(window: WindowInfo, content: Any, timeout_s: float) -> tup
 
 
 def grab_window(window: WindowInfo, *, timeout_s: float = 3.0,
-                content: Any | None = None) -> tuple[bytes, float] | None:
+                content: Any | None = None,
+                scale: float | None = None) -> tuple[bytes, float] | None:
     """抓一个窗口，返回 (PNG 字节, 完整度 0..1)。
 
     两段式：
@@ -308,7 +355,7 @@ def grab_window(window: WindowInfo, *, timeout_s: float = 3.0,
     if content is None:
         return None
 
-    independent = _grab_independent(window, content, timeout_s)
+    independent = _grab_independent(window, content, timeout_s, scale)
     if independent is not None:
         return independent
 
@@ -321,6 +368,7 @@ def grab_window(window: WindowInfo, *, timeout_s: float = 3.0,
     if not displays:
         return None
     display = displays[0]
+    # display.width() 已经是像素（SCDisplay 报的是像素），不需要再乘倍率。
     full_w, full_h = int(display.width()), int(display.height())
 
     filter_ = ScreenCaptureKit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, [])

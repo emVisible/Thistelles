@@ -508,11 +508,23 @@ _uninstall_half() {
 
 _uninstall_full() {
     # 全卸载：应用 + 模型缓存 + ~/.voice-input（配置/历史/自定义词典）
+    #
+    # 数据先备份再删。开发/测试期反复装卸载是常态，一次手滑把几个月的历史
+    # 删掉，比多留一个 tar 包糟糕得多。备份不自动清理，由用户自己决定去留。
     _uninstall_common
     if _model; then _model_rm; fi
     if [[ -d "$DATA_DIR" ]]; then
+        local stamp backup
+        stamp="$(date +%Y%m%d-%H%M%S)"
+        backup="${DATA_DIR%/}.backup-${stamp}.tar.gz"
+        if tar -czf "$backup" -C "$(dirname "$DATA_DIR")" "$(basename "$DATA_DIR")" 2>/dev/null; then
+            echo "==> 数据已备份到 $backup"
+        else
+            echo "!! 备份失败，已停止删除。请手动处理 $DATA_DIR" >&2
+            return 1
+        fi
         rm -rf "$DATA_DIR"
-        echo "==> Removed $DATA_DIR (config / history / dictionary)"
+        echo "==> Removed $DATA_DIR (backup kept at $backup)"
     fi
     echo ""
     echo "  $APP has been fully removed."
@@ -530,7 +542,7 @@ uninstall_flow() {
                 read -rp "按 Enter 返回…" _
                 return ;;
             全*)
-                _select "全卸载将永久删除：应用、模型缓存 (~/.cache/huggingface)、${DATA_DIR}（配置 / 历史 / 自定义词典）。确认？ · →/Enter 确认 · ←/Esc 取消" \
+                _select "全卸载将删除：应用、模型缓存 (~/.cache/huggingface)、${DATA_DIR}（配置 / 历史 / 自定义词典）。数据会先打包备份，但备份也需要你自己清理。确认？ · →/Enter 确认 · ←/Esc 取消" \
                     "确认，全部清除" \
                     "取消"
                 if [[ "$SELECT_RESULT" == 确认* ]]; then

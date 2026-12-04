@@ -15,13 +15,18 @@ DEFAULTS = {
     "palette_hotkey": "cmd+shift+;",
     # Map：截图 + 状态行。与听写、面板三键相邻，形成一组肌肉记忆。
     "map_hotkey": "cmd+shift+.",
-    # Map 的档位：fast = 给区域与短标签（人按键）；full = 给完整文本（AI 调用）。
+    # Map 的两种用法：human = 框选截图（人用）；ai = 整窗理解（给 AI）。
+    # 不是速度档——产物本身就不同。
     "map_mode": "human",
-    # 截图缓存上限（字节）。按总大小封顶，不按条数——截图体积差异太大。
-    "map_cache_max_bytes": 209715200,  # 200 MB，字面量：DEFAULTS 必须能被 ast.literal_eval 解析
+    # 截图缓存上限（字节，200 MB）。按总大小封顶不按条数：
+    # 截图体积差异太大，按条数会让上限不可预测。
+    "map_cache_max_bytes": 209715200,
+    # 截图清晰度。默认 screen：Retina 屏上取原生 2 倍像素，贴出来不发虚。
+    "map_quality": "screen",
     "language": "zh-CN",
     "ui_language": "zh-CN",
-    "history_limit": 100,
+    # 0 = 不限制。默认不裁：历史被静默丢掉比文件变大糟糕得多。
+    "history_limit": 0,
     "waveform_width": 280,
     "waveform_height": 36,
     "waveform_y": "bottom",
@@ -50,6 +55,10 @@ DEFAULTS = {
 OUTPUT_MODES = ["paste", "both", "clipboard"]
 # Map 的两种用法。注意：不是速度档，是人要图 / AI 要结构这两种不同产物。
 MAP_MODES = ["human", "ai"]
+# 截图清晰度：screen = 屏幕物理像素（Retina 2x，最大最清晰）
+#                point  = 屏幕点（1x，文件小一半以上）
+#                half   = 点的一半（快速预览用）
+MAP_QUALITY = ["screen", "point", "half"]
 HOTKEY_MODES = ["toggle", "ptt"]
 MODEL_VARIANTS = ["fp16", "q4"]
 UI_LANGUAGES = ["zh-CN", "en-US"]
@@ -91,6 +100,8 @@ def load():
         # 新模式判成非法值，退回默认——表现是「改了设置没生效」。
         if cfg.get("map_mode") not in MAP_MODES:
             cfg["map_mode"] = DEFAULTS["map_mode"]
+        if cfg.get("map_quality") not in MAP_QUALITY:
+            cfg["map_quality"] = DEFAULTS["map_quality"]
         _sanitize_number(cfg, "auto_stop_silence_s", DEFAULTS["auto_stop_silence_s"])
         _sanitize_number(cfg, "max_record_s", DEFAULTS["max_record_s"])
         _sanitize_number(cfg, "model_idle_unload_min", DEFAULTS["model_idle_unload_min"])
