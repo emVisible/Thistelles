@@ -50,13 +50,16 @@ claude mcp add thistelles-map /Users/thawn/.local/bin/thistelles-map
 
 ## 配套 skill
 
-`skills/thistelles-map/SKILL.md` 告诉模型**什么时候该调**。只装 MCP 不装
-skill，工具会被挂在列表里没人用——这是最常见的失败方式。
+skill 在 **Axis 仓库**里：`~/Self/Axis/apps/private-skills/thistelles-map/`。
+它是跨项目资产（任何需要读屏幕的 agent 都能用），所以不放在本仓——
+本仓只提供落地的工具，不带提示词资产。
+
+只装 MCP 不装 skill，工具会被挂在列表里没人用，这是最常见的失败方式。
 
 装到本机 agent：
 
 ```bash
-cp -r skills/thistelles-map ~/.claude/skills/
+cp -r ~/Self/Axis/apps/private-skills/thistelles-map ~/.claude/skills/
 ```
 
 ## 权限：最可能卡住的地方
