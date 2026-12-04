@@ -789,8 +789,13 @@ class Palette(NSObject):
                     return False  # 输入法在拼写，Tab 给它
                 return self.next_slot(backward=shift)
             # 左右方向键在模板里就是普通光标移动，交给 NSTextView
-        elif code in (_LEFT, _RIGHT) and not self._rows:
-            # 草稿态 + 没有候选列表：左右键切模板
+        elif code in (_LEFT, _RIGHT) and self._board_is_blank():
+            # 空面板时左右键切模板。
+            #
+            # 判据是「面板是空的」，不是「候选列表是空的」——这是关键修正。
+            # 早先用 `not self._rows`，而补全建议在空输入框时也会返回几行，
+            # 于是这个条件在真实环境里永远为假，左右键永远等不到。
+            # 列表里有什么是渲染结果，不是用户状态，不能拿它当判据。
             if self._template_names:
                 self._cycle_template(1 if code == _RIGHT else -1)
                 return True
@@ -1020,6 +1025,24 @@ class Palette(NSObject):
         # 是因为只有真的要用模板才需要它——启动路径不加活儿。
         tpl.seed_builtin()
         self._template_names = [t["name"] for t in tpl.all_templates()]
+
+    def _board_is_blank(self) -> bool:
+        """面板是空的——只有「空」的时候左右键才有资格切模板。
+
+        三条都要满足：
+        - 正文没有非空白字符（不然左右键是在正文里挪光标）
+        - 没有挂着的片段编辑会话
+        - 没有正在被选中的候选行
+
+        为什么不用「候选列表为空」当判据：补全会基于历史给出建议，
+        空面板时也可能有好几行。列表有没有内容是渲染层的事，
+        跟「用户现在想干什么」无关，拿它当开关一定会错。
+        """
+        if self._snippet_edit:
+            return False
+        if self._pick is not None:
+            return False
+        return not self._plain().strip()
 
     def _cycle_template(self, step):
         """左右键在模板菜单里切换高亮。"""
@@ -1334,8 +1357,10 @@ class Palette(NSObject):
                 self._hint or self.app._tr("palette_template_hint")
             )
             return
-        # 草稿态：标题枚举模板名，高亮当前选中的
-        if self._template_names:
+        # 草稿态：**只在真的在选模板时**才接管标题。
+        # 早先只要库里有模板就无条件改写标题，于是正常的
+        # 「粘贴 · 应用名」永远显示不出来，连按了左右键也看不出变化。
+        if self._template_names and self._board_is_blank():
             parts = []
             for i, name in enumerate(self._template_names):
                 parts.append(f"[{name}]" if i == self._template_pick else name)

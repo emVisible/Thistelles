@@ -174,3 +174,136 @@ class TemplateMode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class ArrowSwitchesTemplates(unittest.TestCase):
+    """左右键切模板。
+
+    这条测试存在的理由是一个真实 bug：早先判据是「候选列表为空」，
+    而补全会基于历史在空面板时也给出几行，于是左右键永远等不到。
+    测试必须**造出有历史的环境**才测得到——空库测不出来。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import templates as tpl
+
+        tpl.seed_builtin()
+        # 写一些历史，让补全在空面板时也能给出建议
+        from thistelles import pipe, paths as _paths
+
+        _paths.ensure()
+        import json
+
+        ledger = _paths.ledger_file()
+        Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+        Path(ledger).write_text(
+            json.dumps(
+                [
+                    {"text": f"历史句子 {i}", "app": "", "count": 3, "ts": 1700000000 + i}
+                    for i in range(6)
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        pipe._CACHE.clear() if hasattr(pipe, "_CACHE") else None
+
+    def _panel(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        return p
+
+    def test_completion_does_return_rows_when_blank(self):
+        """前提成立：空输入框时补全确实给出行。否则这条 bug 根本不会出现。"""
+        from thistelles import pipe
+
+        rows = pipe.suggest("", "")
+        self.assertTrue(rows, "空面板时补全应当有历史建议（这条 bug 的前提）")
+
+    def test_arrow_works_even_when_list_is_not_empty(self):
+        """核心回归：列表非空时左右键仍必须切模板。"""
+        p = self._panel()
+        p._refresh_rows()
+        self.assertTrue(p._rows, "此刻列表应当非空，否则测不到这个 bug")
+        self.assertTrue(p._board_is_blank(), "面板本身是空的")
+
+        before = p._template_pick
+        handled = p.handleKey_(_arrow_event(124, p))
+        self.assertTrue(handled, "右方向键必须被面板吃掉")
+        self.assertNotEqual(p._template_pick, before, "高亮必须动")
+
+    def test_left_and_right_move_opposite_ways(self):
+        p = self._panel()
+        p._cycle_template(1)          # 落到 0
+        p._cycle_template(1)          # 1
+        start = p._template_pick
+        p.handleKey_(_arrow_event(124, p))
+        right = p._template_pick
+        p.handleKey_(_arrow_event(123, p))
+        self.assertEqual(right, (start + 1) % 3)
+        self.assertEqual(p._template_pick, start)
+
+    def test_header_shows_highlight(self):
+        """标题要能看出高亮在哪——早先被无条件改写，看不到变化。"""
+        p = self._panel()
+        p._refresh_rows()
+        p._cycle_template(1)
+        text = p.modeLabel.stringValue()
+        idx = p._template_pick
+        self.assertIn(f"[{p._template_names[idx]}]", text, f"标题里没有高亮标记：{text!r}")
+
+    def test_arrow_does_not_switch_when_text_present(self):
+        """正文有字时左右键是在正文里挪光标，不许切模板。"""
+        p = self._panel()
+        p.slip.setString_("写了点东西")
+        st = p.slip.textStorage()
+        st.setAttributes_range_(p._typing, (0, int(st.length())))
+        p.slip.setSelectedRange_((5, 0))
+        self.assertFalse(p._board_is_blank())
+        before = p._template_pick
+        p.handleKey_(_arrow_event(124, p))
+        self.assertEqual(p._template_pick, before)
+
+    def test_arrow_does_not_switch_when_row_picked(self):
+        """已经用上下键选中某一行时，左右键不该切模板（会踩掉那个选择）。"""
+        p = self._panel()
+        p._refresh_rows()
+        p._pick = 0
+        self.assertFalse(p._board_is_blank())
+        before = p._template_pick
+        p.handleKey_(_arrow_event(124, p))
+        self.assertEqual(p._template_pick, before)
+
+
+def _arrow_event(code, panel):
+    from AppKit import NSEvent, NSEventTypeKeyDown, NSMakePoint
+
+    win = panel.window
+    return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+        NSEventTypeKeyDown,
+        NSMakePoint(0, 0),
+        0,
+        0,
+        win.windowNumber() if win is not None else 0,
+        None,
+        "\uf702",
+        "\uf702",
+        False,
+        code,
+    )
