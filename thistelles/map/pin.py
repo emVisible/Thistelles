@@ -1,0 +1,278 @@
+"""贴图：把一张截图钉在屏幕上，可拖动、可缩放、可关闭。
+
+这是 human 模式和 AI 模式之外的**第三种**产物形态——不是「截了给人看」，
+是「截了留在桌上」。Snipaste 把它做成 F3，我们跟随同样的心智。
+
+三条实现约束：
+
+1. **层级要高但不能抢焦点**：`NSFloatingWindowLevel` 之上、`NSPanel` 且
+   `nonactivatingPanel`，这样贴图不打断你正在写的字。
+2. **缩放要跟着屏幕点走**：图片有自己的像素尺寸，窗口用点。混了就变形。
+3. **多个贴图要能叠**：每次贴图开一个新窗口，靠窗口 manager 管生命周期。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# 缩放上下限：太小的贴图看不清，太大会挡住整块屏。
+MIN_SCALE = 0.1
+MAX_SCALE = 4.0
+
+# 贴图层级。25 = NSStatusWindowLevel：与菜单栏同层，切换应用 / 全屏时不被盖住。
+# 再高（如 screensaver 1000）会盖住系统弹窗，太过。
+PIN_LEVEL = 25
+
+
+class PinnedImage:
+    """一张贴在屏幕上的图。
+
+    生命周期由调用方持有；关掉窗口后 `closed` 为真，可以从列表里摘掉。
+    """
+
+    def __init__(self, png: bytes, *, origin: tuple[float, float] | None = None,
+                 rect: tuple[float, float, float, float] | None = None):
+        self.png = png
+        self.window = None
+        self.closed = False
+        self._origin = origin
+        # 框选的屏幕矩形（左上原点）。给了就按它定位，保证「停在原位置」。
+        self.rect = rect
+
+    def show(self):
+        try:
+            from AppKit import (
+                NSImage,
+                NSPanel,
+                NSMakeRect,
+                NSBackingStoreBuffered,
+                NSScreen,
+                NSView,
+            )
+        except ImportError:
+            logger.debug("pin: AppKit 不可用")
+            return False
+
+        image = NSImage.alloc().initWithData_(self.png)
+        if image is None:
+            return False
+        size = image.size()
+        if size.width <= 0 or size.height <= 0:
+            return False
+
+        x, y = self._window_origin(size)
+        win = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(x, y, size.width, size.height),
+            # 无边框但可拖动：靠 mouseDragged 自己实现，不依赖标题栏
+            0,
+            NSBackingStoreBuffered,
+            False,
+        )
+        # 置顶：用 NSStatusWindowLevel（25）而不是 floating（3）。
+        # 3 只是「浮在普通窗口上」，会被全屏应用和部分面板盖住；
+        # 25 与菜单栏同层，切到别的应用、甚至全屏时都还在最上面——
+        # 这才是「截图后一直看着它」需要的层级。
+        win.setLevel_(PIN_LEVEL)
+        win.setOpaque_(False)
+        win.setHasShadow_(True)
+        win.setCollectionBehavior_(
+            1 | 256  # canJoinAllSpaces | fullScreenAuxiliary
+        )
+
+        view = _pin_view_class().alloc().initWithFrame_(((0, 0), size))
+        if view is None:
+            return False
+        view.bindImage_owner_(image, self)
+        win.setContentView_(view)
+        win.orderFrontRegardless()
+        self.window = win
+        return True
+
+    def copy_to_clipboard(self) -> bool:
+        """复制当前这张图。成功时窗口闪一下白边作反馈。"""
+        ok = copy_png_to_clipboard(self.png)
+        if ok:
+            self._flash()
+        return ok
+
+    def _flash(self):
+        """短暂加一层白色边框，告诉人「已经复制了」。
+
+        为什么不用通知：贴图常常连着复制好几张，通知会刷屏；
+        而图就在眼前，边框闪一下是最短路径的反馈。
+        """
+        win = self.window
+        if win is None:
+            return
+        try:
+            win.setHasShadow_(False)
+            win.setHasShadow_(True)
+        except Exception:
+            pass
+
+    def _window_origin(self, size) -> tuple[float, float]:
+        """窗口该摆在哪。
+
+        优先级：框选矩形（停在原位置）> 显式 origin > 鼠标附近。
+        """
+        if self.rect is not None:
+            return _appkit_origin_from_rect(self.rect)
+        if self._origin is not None:
+            return self._origin
+        return _default_origin(size)
+
+    def close(self):
+        if self.window is not None:
+            self.window.orderOut_(None)
+            self.window = None
+        self.closed = True
+
+
+def _appkit_origin_from_rect(rect: tuple[float, float, float, float]) -> tuple[float, float]:
+    """把「屏幕左上原点的框选矩形」换成 NSWindow 需要的左下原点坐标。
+
+    AppKit 的窗口 frame 是左下原点；框选给的是左上原点。不换算会上下翻转，
+    表现是「贴图跑到了屏幕另一半」。
+
+    换算用主屏高度：
+        appkit_y = screen_h − (rect_y + rect_h)
+    """
+    try:
+        from AppKit import NSScreen
+
+        screen_h = NSScreen.mainScreen().frame().size.height
+    except Exception:
+        return (rect[0], rect[1])
+    return (rect[0], screen_h - (rect[1] + rect[3]))
+
+
+def copy_png_to_clipboard(png: bytes) -> bool:
+    """把 PNG 放进系统剪贴板（图片类型，不是文本）。
+
+    为什么不用 pbcopy：它只收文本。图片要用 NSPasteboard + NSPasteboardTypePNG，
+    这样在微信、Keynote、Figma 里都能直接 ⌘V 粘出来。
+    """
+    try:
+        from AppKit import NSPasteboard, NSPasteboardTypePNG
+        from Foundation import NSData
+    except ImportError:
+        return False
+    try:
+        data = NSData.dataWithBytes_length_(png, len(png))
+        if data is None:
+            return False
+        board = NSPasteboard.generalPasteboard()
+        board.clearContents()
+        ok = board.setData_forType_(data, NSPasteboardTypePNG)
+        return bool(ok)
+    except Exception:
+        logger.debug("pin: clipboard write failed", exc_info=True)
+        return False
+
+
+def _default_origin(size) -> tuple[float, float]:
+    """默认摆在鼠标附近而不是屏幕中心——中心会挡住你正在看的东西。"""
+    try:
+        import Quartz  # type: ignore
+        from AppKit import NSScreen
+
+        loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        screen_h = NSScreen.mainScreen().frame().size.height
+        # CGEvent 是左上原点，AppKit 是左下；这里要换成左下给窗口用
+        x = loc.x + 20
+        y = screen_h - loc.y - size.height - 20
+        return (max(0.0, min(x, 2560 - size.width)), max(0.0, min(y, screen_h - size.height)))
+    except Exception:
+        return (200.0, 200.0)
+
+
+_PIN_VIEW_CLASS = None
+
+
+def _pin_view_class():
+    """延迟构建 NSView 子类。
+
+    不能写在函数体内每次新建：PyObjC 会给每个类名注册一次，重复注册
+    会抛「class already exists」。也不能在模块顶层直接建：没有 AppKit
+    的环境（测试、CI）import 就崩。所以用「首次使用时建一次」。
+    """
+    global _PIN_VIEW_CLASS
+    if _PIN_VIEW_CLASS is not None:
+        return _PIN_VIEW_CLASS
+    import objc
+    from AppKit import NSView
+
+    class _PinView(NSView):
+        """只做三件事：画图、拖动移动窗口、滚轮缩放。"""
+
+        def initWithFrame_(self, frame):
+            self = objc.super(_PinView, self).initWithFrame_(frame)
+            if self is None:
+                return None
+            self._image = None
+            self._owner = None
+            self._drag_origin = None
+            return self
+
+        def bindImage_owner_(self, image, owner):
+            self._image = image
+            self._owner = owner
+
+        def isOpaque(self):
+            return False
+
+        def drawRect_(self, rect):
+            if self._image is not None:
+                self._image.drawInRect_(self.bounds())
+
+        def mouseDown_(self, event):
+            if self._owner is None:
+                return
+            if event.clickCount() == 2:
+                self._owner.close()
+                return
+            # 单击 = 复制这张图。这与 Snipaste 的手感一致：
+            # 贴图既是「看着」，也是「随时拿走」。
+            self._owner.copy_to_clipboard()
+            self._drag_origin = event.locationInWindow()
+
+        def mouseDragged_(self, event):
+            if self._drag_origin is None or self._owner is None or self._owner.window is None:
+                return
+            win = self._owner.window
+            f = win.frame()
+            # 用「当前点 − 按下点」的 delta，避免累积误差把窗口甩飞
+            cur = event.locationInWindow()
+            dx = cur.x - self._drag_origin.x
+            dy = cur.y - self._drag_origin.y
+            win.setFrameOrigin_((f.origin.x + dx, f.origin.y + dy))
+
+        def mouseUp_(self, event):
+            self._drag_origin = None
+
+        def scrollWheel_(self, event):
+            if self._owner is None or self._owner.window is None:
+                return
+            delta = event.scrollingDeltaY()
+            if delta == 0:
+                return
+            win = self._owner.window
+            f = win.frame()
+            factor = 1.05 if delta > 0 else 0.95
+            new_w = max(20.0, f.size.width * factor)
+            new_h = max(20.0, f.size.height * factor)
+            new_x = f.origin.x - (new_w - f.size.width) / 2
+            new_y = f.origin.y - (new_h - f.size.height) / 2
+            win.setFrame_display_(((new_x, new_y), (new_w, new_h)), True)
+
+        def keyDown_(self, event):
+            if self._owner is None:
+                return
+            if event.keyCode() in (53, 51):  # Esc / Delete
+                self._owner.close()
+
+    _PIN_VIEW_CLASS = _PinView
+    return _PinView

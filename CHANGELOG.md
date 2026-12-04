@@ -2,6 +2,80 @@ Changelog
 
 ## [Unreleased]
 
+### Added（Map 接进应用主体）
+
+- 新增快捷键 `cmd+shift+.`（可在设置里改）：抓当前窗口截图落盘 + 屏幕上一行状态。
+  与听写 `cmd+shift+'`、面板 `cmd+shift+;` 三键相邻，形成一组肌肉记忆
+- 状态行长这样：`Map · both · 4 区 · 19 文本 · 438ms`。**来源标记最重要**——
+  `vision` 说明这个应用 AX 读不到，人据此判断结果该不该信
+- `thistelles/map/capture.py`：窗口列表、鼠标定位、抓图、裁剪。三条实测约束：
+  `CGDisplayCreateImage` 在 macOS 15 已废弃；`desktopIndependentWindow` 在没有完整
+  AppKit 初始化的进程里会崩；没有屏幕录制权限时必须降级而不是崩
+- `thistelles/map/runtime.py`：纯逻辑（选窗口/裁决档位/来源标记/状态行文案），
+  脱环境可测。选窗口按「鼠标所在 > 面积最大」，并排除自己与浮层
+- `thistelles/map/runner.py`：编排一次完整 Map。**先落盘再到 DSL**——图是人可见的
+  产物，DSL 生成失败时图还在
+- 设置面板新增「截图快捷键」与「截图精度」；三个热键的捕获逻辑改成查表，
+  加键只动一张表
+
+### Fixed（这轮实测抓到的四个真问题）
+
+- **必须边等边转 run loop**：单纯 `dispatch_semaphore_wait` 等 ScreenCaptureKit
+  的 completion 会一直超时（返回 49 = EAGAIN）。转 run loop 后同一个调用 20 ms 返回
+- **裁剪用的是建议不是裁剪**：`CGImageForProposedRect` 实测返回整张全屏图
+  （2560x1440，而窗口只有 920x492）。改用 `CGImageCreateWithImageInRect`
+- **区域切分在密集文本上失效**：按「y 间隔断开」时，32 行的最大间隔只有中位行距
+  的 1.7 倍，2.5 倍阈值永远达不到，全部归成一个区域。改成按内容分段（3–6 块，
+  每块 ≤ 12 行）
+- **`DEFAULTS` 不能含表达式**：写成 `200 * 1024 * 1024` 会让仓库原有的
+  「DEFAULTS 必须是字面量」守卫（`ast.literal_eval`）直接报错，改成 `209715200`
+
+### Measured（本机，macOS 26.6.1）
+
+- 完整 Map（抓图 + OCR full + 区域 + DSL + 落盘）：**首次 993 ms，之后 438 ms**
+- 抓图 189–235 ms；OCR full 604 ms；OCR fast 35 ms
+- 裁剪正确性：Finder 窗口 920x492 → PNG 920x492，130 KB（全屏是 998 KB）
+
+
+### Changed（数据目录收敛成单一来源）
+
+数据目录原先硬编码在 8 个模块、11 处（`os.path.expanduser("~/.voice-input")`）。
+在这种状态下加「位置可配」必然改一处漏九处，所以先还债再加功能。
+
+- 新增 `thistelles/paths.py`：根目录的**唯一来源**，运行时解析而非 import 时定死
+- 11 处硬编码全部改为 `paths.xxx()`；`config.py` / `history.py` / `log.py` /
+  `pipe.py` / `vocab.py` / `snippets.py` / `recorder.py` / `profile_pack.py` /
+  `main.py` / `settings_window.py` 都不再自己算路径
+- 新增配置项 `data_dir`（默认空 = 用 `~/.voice-input`）。改目录后下一次写文件即生效，无需重启
+- **`config.json` 永远留在默认目录**：它是发现配置的锚点，跟着配置走会变成循环依赖，
+  用户也会找不到配置在哪。其余数据（历史、账本、截图缓存）跟随 `data_dir`
+- 设置面板底部「数据目录」改成打开目录本身（原先打开的是词典文件）；
+  新增「更换目录」，只改配置**不搬已有数据**——静默搬文件容易丢东西
+- 测试改用 `paths.set_root(tmp)` 隔离，不再替换模块常量；新增 13 条路径测试
+- 修一个真 bug：`cache.record()` 的 `created_at` 原先取当前时间，与文件名里的时间戳
+  可能差几毫秒，导致排序和「按名字找文件」对不上
+
+### Added（Map 截图缓存）
+
+- `thistelles/map/cache.py`：截图落盘 + `index.json` 索引 + 按**总大小**清理
+- 为什么按总大小不按条数：截图体积差异太大（纯色窗口 20 KB，图表窗口 2 MB），
+  按条数会让上限不可预测
+- 索引原子写入（先写 `.tmp` 再 `os.replace`），写一半崩不会留下半个 JSON
+- 索引损坏时当空处理，Map 仍能工作；写盘失败返回 None 不抛——截图是附加产物，DSL 才是主产物
+- 文件名带时间戳与应用名、保留中文（用拼音 slug 会让中文窗口名变成无意义字符串）
+- 19 条缓存测试，含「清理按总大小」「写盘失败不抛」「索引损坏仍可工作」三条关键回归
+
+### Added（Map 的 Vision 通道与 DSL）
+
+- `thistelles/map/vision.py`：截图 → 文本块 → 行。AX 读不到的自绘应用（Warp 实测
+  只有 7 个 AX 节点）靠它读出 120 块、33 行
+- `thistelles/map/dsl.py`：行 → 给 AI 读的 DSL。内容去重（同一条命令重复 11 行只留一行，
+  省略数计入 `more=N` 不静默截断）、长行按块拆分（`t7a`/`t7b`，不按字符硬折以免切断单词）
+- `thistelles/map/labels.py`：标签生成，同批等长 + 无前缀冲突 + 超 81 抛错
+- 实测成本：OCR accurate 中英 329 ms、仅英文 135 ms；局部 OCR（中间 1/4）72 ms；
+  **缩图反而更慢更差**（415 ms / 1 块），所以不做缩放
+
+
 ### Added（片段进输入面板）
 
 - 片段出现在输入面板列表里，Command-S 可存，中文记号可以保存

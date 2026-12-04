@@ -17,8 +17,7 @@ import re
 
 logger = logging.getLogger(__name__)
 
-DATA_DIR = os.path.expanduser("~/.voice-input")
-CORRECTIONS_MD = os.path.join(DATA_DIR, "corrections.md")
+from . import paths
 
 _ARROW_RE = re.compile(r"^(?:-\s+|[*+]\s+)?(.+?)\s*(?:→|->)\s*(.+?)\s*$")
 
@@ -36,7 +35,7 @@ CORRECTIONS_TEMPLATE = """# 自定义词典 — 让 Thistelles 越用越准的�
 """
 
 def _ensure_dir():
-    os.makedirs(DATA_DIR, exist_ok=True)
+    paths.ensure()
 
 
 def _read_lines(path: str) -> list[str]:
@@ -59,11 +58,11 @@ def parse_pairs(md_text: str) -> list[tuple[str, str]]:
 
 def load_correction_pairs() -> list[tuple[str, str]]:
     _ensure_dir()
-    if not os.path.exists(CORRECTIONS_MD):
-        with open(CORRECTIONS_MD, "w", encoding="utf-8") as f:
+    if not os.path.exists(paths.corrections_md()):
+        with open(paths.corrections_md(), "w", encoding="utf-8") as f:
             f.write(CORRECTIONS_TEMPLATE)
     try:
-        return parse_pairs("".join(_read_lines(CORRECTIONS_MD)))
+        return parse_pairs("".join(_read_lines(paths.corrections_md())))
     except Exception:
         logger.exception("vocab: corrections read failed")
         return []
@@ -107,7 +106,7 @@ def load_dictionary_terms() -> str:
     prompt 预算有限，取前若干条即够偏置。
     """
     try:
-        text = "".join(_read_lines(CORRECTIONS_MD))
+        text = "".join(_read_lines(paths.corrections_md()))
     except Exception:
         logger.exception("vocab: dictionary read failed")
         return ""
@@ -128,11 +127,11 @@ def reveal(path: str):
 
 def reveal_corrections():
     ensure_correction_file()
-    reveal(CORRECTIONS_MD)
+    reveal(paths.corrections_md())
 
 
 def ensure_correction_file():
     _ensure_dir()
-    if not os.path.exists(CORRECTIONS_MD):
-        with open(CORRECTIONS_MD, "w", encoding="utf-8") as f:
+    if not os.path.exists(paths.corrections_md()):
+        with open(paths.corrections_md(), "w", encoding="utf-8") as f:
             f.write(CORRECTIONS_TEMPLATE)

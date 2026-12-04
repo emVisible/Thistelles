@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from thistelles import snippets
+from thistelles import paths, snippets
 
 # 测试不碰用户真实的 app.log：迁移日志别传给 thistelles 根日志器的文件处理器。
 snippets.logger.propagate = False
@@ -11,13 +11,13 @@ snippets.logger.propagate = False
 class SnippetStoreTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
+        # 把数据根指到临时目录：snippets.db 与旧 md 都落在这里，
+        # 迁移逻辑自然看到「没有旧 md」。
+        paths.set_root(self._tmp)
         self.db = os.path.join(self._tmp, "snippets.db")
-        self._orig_md = snippets.SNIPPETS_MD
-        # 让迁移逻辑看到「没有旧 md」
-        snippets.SNIPPETS_MD = os.path.join(self._tmp, "no-such-snippets.md")
 
     def tearDown(self):
-        snippets.SNIPPETS_MD = self._orig_md
+        paths.set_root(None)
 
     def test_save_add_update_roundtrip(self):
         self.assertTrue(snippets.save_snippet(";addr", "北京", db_path=self.db))
@@ -70,38 +70,26 @@ class SnippetStoreTest(unittest.TestCase):
         self.assertEqual(cursor, len(new_text))
 
     def test_load_does_not_create_md_when_missing(self):
-        orig_db = snippets.SNIPPETS_DB
-        snippets.SNIPPETS_DB = self.db
-        try:
-            self.assertFalse(os.path.exists(snippets.SNIPPETS_MD))
-            self.assertEqual(snippets.load_snippets(), {})
-            self.assertFalse(os.path.exists(snippets.SNIPPETS_MD))
-        finally:
-            snippets.SNIPPETS_DB = orig_db
+        md = paths.path("snippets.md")
+        self.assertFalse(os.path.exists(md))
+        self.assertEqual(snippets.load_snippets(), {})
+        self.assertFalse(os.path.exists(md))
 
     def test_load_migrates_md_once(self):
         md_path = os.path.join(self._tmp, "snippets.md")
         with open(md_path, "w", encoding="utf-8") as f:
             f.write("- ;addr → 北京\n- ;sig -> 此致\n")
-        orig_db = snippets.SNIPPETS_DB
-        orig_md = snippets.SNIPPETS_MD
-        snippets.SNIPPETS_DB = self.db
-        snippets.SNIPPETS_MD = md_path
-        try:
-            self.assertEqual(
-                snippets.load_snippets(), {";addr": "北京", ";sig": "此致"}
-            )
-            # 迁完之后再改 md，不应再次导入
-            with open(md_path, "w", encoding="utf-8") as f:
-                f.write("- ;other → 别的\n")
-            self.assertEqual(
-                snippets.load_snippets(), {";addr": "北京", ";sig": "此致"}
-            )
-            # md 文件本身不删除、也不重写
-            self.assertTrue(os.path.exists(md_path))
-        finally:
-            snippets.SNIPPETS_DB = orig_db
-            snippets.SNIPPETS_MD = orig_md
+        self.assertEqual(
+            snippets.load_snippets(), {";addr": "北京", ";sig": "此致"}
+        )
+        # 迁完之后再改 md，不应再次导入
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write("- ;other → 别的\n")
+        self.assertEqual(
+            snippets.load_snippets(), {";addr": "北京", ";sig": "此致"}
+        )
+        # md 文件本身不删除、也不重写
+        self.assertTrue(os.path.exists(md_path))
 
     def test_imports_md_once_when_db_empty(self):
         md_path = os.path.join(self._tmp, "snippets.md")

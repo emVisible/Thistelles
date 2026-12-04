@@ -3,18 +3,18 @@ import tempfile
 import unittest
 
 from thistelles import pipe
+from thistelles import paths
 
 
 class PipeTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
-        self._orig = (pipe.DATA_DIR, pipe.LEDGER_FILE, pipe.PHRASES_FILE, pipe.LEDGER_LIMIT)
-        pipe.DATA_DIR = self._tmp
-        pipe.LEDGER_FILE = os.path.join(self._tmp, "ledger.json")
-        pipe.PHRASES_FILE = os.path.join(self._tmp, "phrases.json")
+        self._orig_limit = pipe.LEDGER_LIMIT
+        paths.set_root(self._tmp)
 
     def tearDown(self):
-        pipe.DATA_DIR, pipe.LEDGER_FILE, pipe.PHRASES_FILE, pipe.LEDGER_LIMIT = self._orig
+        pipe.LEDGER_LIMIT = self._orig_limit
+        paths.set_root(None)
 
     def test_normalize_folds_space_and_case(self):
         self.assertEqual(pipe.normalize("  Ｈｅｌｌｏ \n World "), "hello world")
@@ -34,9 +34,9 @@ class PipeTest(unittest.TestCase):
         )
 
     def test_corrupt_files_are_empty(self):
-        with open(pipe.LEDGER_FILE, "w", encoding="utf-8") as f:
+        with open(paths.ledger_file(), "w", encoding="utf-8") as f:
             f.write("{")
-        with open(pipe.PHRASES_FILE, "w", encoding="utf-8") as f:
+        with open(paths.phrases_file(), "w", encoding="utf-8") as f:
             f.write('"nope"')
         self.assertEqual(pipe.load_ledger(), [])
         self.assertEqual(pipe.load_phrases(), [])

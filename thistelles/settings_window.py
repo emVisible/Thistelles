@@ -31,6 +31,7 @@ from AppKit import (
     NSRadioButton,
     NSRunningApplication,
     NSSwitchButton,
+    NSTextAlignmentCenter,
     NSTextField,
     NSView,
     NSWindow,
@@ -44,6 +45,7 @@ from . import app_icon
 from . import config as cfg
 from . import hotkeys
 from . import inserter as ins
+from . import paths
 from . import recorder
 from . import vocab
 from .keymap import (
@@ -63,7 +65,7 @@ logger = logging.getLogger(__name__)
 
 GITHUB_URL = "https://github.com/emVisible/Thistelles"
 
-WINDOW_SIZE = (480, 696)
+WINDOW_SIZE = (480, 732)
 
 # 弹出菜单定义：config_key -> [(显示文案, 存储值), ...]
 POPUP_DEFS = {
@@ -97,6 +99,10 @@ POPUP_DEFS = {
         ("30 分钟", 30),
         ("60 分钟", 60),
     ],
+    "map_mode": [
+        ("快速（按键用）", "fast"),
+        ("完整（给 AI）", "full"),
+    ],
 }
 
 ROW_LABELS = {
@@ -107,6 +113,7 @@ ROW_LABELS = {
     "auto_stop_silence_s": "静音自停",
     "max_record_s": "单次上限",
     "model_idle_unload_min": "闲置卸载",
+    "map_mode": "截图精度",
     "__mic__": "麦克风设备",
 }
 
@@ -218,6 +225,40 @@ def _new_popup(panel, key, x, y, w=310):
     return p
 
 
+def _screen_recording_ok() -> bool:
+    """屏幕录制权限是否已给。
+
+    用 Map 自己的探针（真的问一次 ScreenCaptureKit），不用 Quartz 的
+    `CGPreflightScreenCaptureAccess`——后者在某些版本上会误报，而真正决定
+    Map 能不能工作的是 ScreenCaptureKit 能不能拿到窗口内容。
+    """
+    try:
+        from .map import capture
+
+        return capture.has_screen_permission()
+    except Exception:
+        return False
+
+
+def _show_notice(text):
+    """一行提示。
+
+    注意：**不能写成 SettingsPanel 的方法**。PyObjC 会把类里的
+    `_name(self, arg)` 当成 selector 处理，而它推断的签名是 0 参数，
+    于是 import 阶段直接抛 BadPrototypeError——整个设置面板打不开。
+    放模块级就没有这个问题。
+    """
+    try:
+        from AppKit import NSAlert
+
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_("Thistelles")
+        alert.setInformativeText_(text)
+        alert.runModal()
+    except Exception:
+        logger.debug("settings: notice failed", exc_info=True)
+
+
 def _add_popup_row(panel, content, state, key):
     lb = _label(ROW_LABELS.get(key, key))
     lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7))
@@ -240,6 +281,7 @@ class SettingsPanel(NSObject):
         self.rerecordBtn = None
         self.resetHotkeyBtn = None
         self.paletteField = None
+        self.mapField = None
         self.paletteRecordBtn = None
         self.captureTarget = "record"
         self.popups = {}          # config_key -> NSPopUpButton
@@ -403,6 +445,32 @@ class SettingsPanel(NSObject):
         content.addSubview_(self.paletteResetBtn)
         advance()
 
+        # ── Map 快捷键（截图 + 状态行）──
+        add_label_row("截图快捷键")
+        self.mapField = NSTextField.textFieldWithString_(
+            symbol_for(str(self.app.config_get("map_hotkey", "")))
+        )
+        self.mapField.setFrame_(NSMakeRect(140, state["y"], 128, 26))
+        self.mapField.setEditable_(False)
+        self.mapField.setSelectable_(False)
+        self.mapField.setAlignment_(NSTextAlignmentCenter)
+        self.mapField.setBordered_(True)
+        self.mapField.setFont_(
+            NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5)
+        )
+        content.addSubview_(self.mapField)
+
+        self.mapRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
+        self.mapRecordBtn.setTarget_(self)
+        self.mapRecordBtn.setAction_("startMapCapture:")
+        content.addSubview_(self.mapRecordBtn)
+
+        self.mapResetBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
+        self.mapResetBtn.setTarget_(self)
+        self.mapResetBtn.setAction_("resetMapHotkey:")
+        content.addSubview_(self.mapResetBtn)
+        advance()
+
         # ── 输出与语言 ──
         _add_popup_row(self, content, state, "output_mode")
         _add_popup_row(self, content, state, "language")
@@ -482,29 +550,53 @@ class SettingsPanel(NSObject):
         content.addSubview_(self.loginToggleBtn)
         advance()
 
-        # ── 辅助功能权限提示（全局快捷键依赖）──
+        # ── 权限：两行，各自独立 ──
+        # 辅助功能 = 全局快捷键与模拟粘贴；屏幕录制 = Map 抓截图。
+        # 两者是**不同的系统权限**，缺任何一个都只影响对应功能，不能混成一句。
         ax_ok = ins.accessibility_trusted(prompt=False)
         ax_label = "辅助功能：已授权" if ax_ok else \
             "辅助功能未授权——请在列表中勾选 Thistelles"
         self.axStatus = NSTextField.labelWithString_(ax_label)
-        self.axStatus.setFrame_(NSMakeRect(24, 52, 320, 16))
+        self.axStatus.setFrame_(NSMakeRect(24, 70, 320, 16))
         self.axStatus.setFont_(NSFont.systemFontOfSize_(12))
         self.axStatus.setTextColor_(
             NSColor.secondaryLabelColor() if ax_ok else NSColor.systemRedColor()
         )
         content.addSubview_(self.axStatus)
         if not ax_ok:
-            self.axBtn = _new_button("前往授权", 368, 48, 92, 22)
+            self.axBtn = _new_button("前往授权", 368, 66, 92, 22)
             self.axBtn.setTarget_(self)
             self.axBtn.setAction_("openAccessibility:")
             content.addSubview_(self.axBtn)
 
+        # Map 需要屏幕录制权限。没有它时 Map 只会说「需要屏幕录制权限」，
+        # 所以这里必须能看见状态并一键前往授权，否则就是黑盒。
+        screen_ok = _screen_recording_ok()
+        screen_label = "屏幕录制：已授权（Map 截图可用）" if screen_ok else \
+            "屏幕录制未授权——Map 截图不可用"
+        self.screenStatus = NSTextField.labelWithString_(screen_label)
+        self.screenStatus.setFrame_(NSMakeRect(24, 50, 320, 16))
+        self.screenStatus.setFont_(NSFont.systemFontOfSize_(12))
+        self.screenStatus.setTextColor_(
+            NSColor.secondaryLabelColor() if screen_ok else NSColor.systemRedColor()
+        )
+        content.addSubview_(self.screenStatus)
+        if not screen_ok:
+            self.screenBtn = _new_button("前往授权", 368, 46, 92, 22)
+            self.screenBtn.setTarget_(self)
+            self.screenBtn.setAction_("openScreenRecording:")
+            content.addSubview_(self.screenBtn)
+
         # ── 底部链接行 ──
+        # 四个按钮从 x=20 起、每个占 112，共 448；窗口 480 宽，右边只剩 32，
+        # 放不下版本号。所以版本号单独一行，不与按钮同排——同排会互相压住
+        # （实测「前往授权」压住了「⭐ GitHub」，版本号被切掉）。
         link_y = 22
         bx = 20
         for title, sel in (
             ("自定义词典", "openCorrections:"),
             ("数据目录", "openDataDir:"),
+            ("更换目录", "chooseDataDir:"),
             ("⭐ GitHub", "openGitHub:"),
         ):
             b = _new_button(title, bx, link_y)
@@ -514,9 +606,9 @@ class SettingsPanel(NSObject):
             bx += 112
 
         ver = NSTextField.labelWithString_(f"v{self.app.version_string()}")
-        vf = ver.frame()
-        ver.setFrameOrigin_(NSMakePoint(w - vf.size.width - 16, link_y + 6))
+        ver.setFrame_(NSMakeRect(20, 4, 200, 14))
         ver.setTextColor_(NSColor.secondaryLabelColor())
+        ver.setFont_(NSFont.systemFontOfSize_(10))
         content.addSubview_(ver)
 
         return win
@@ -561,10 +653,27 @@ class SettingsPanel(NSObject):
     def startPaletteCapture_(self, sender):
         self._begin_capture("palette")
 
+    # 三个热键的控件与配置键。原先写成 if/else 两分支，加第三个键就得改四处；
+    # 改成查表，加键只动这张表。
+    _HOTKEY_ROWS = {
+        "record": ("hotkeyField", "rerecordBtn", "hotkey"),
+        "palette": ("paletteField", "paletteRecordBtn", "palette_hotkey"),
+        "map": ("mapField", "mapRecordBtn", "map_hotkey"),
+    }
+
     def _capture_widgets(self):
-        if self.captureTarget == "palette":
-            return self.paletteField, self.paletteRecordBtn, "palette_hotkey"
-        return self.hotkeyField, self.rerecordBtn, "hotkey"
+        field_name, btn_name, key = self._HOTKEY_ROWS.get(
+            self.captureTarget, self._HOTKEY_ROWS["record"]
+        )
+        return getattr(self, field_name, None), getattr(self, btn_name, None), key
+
+    def _other_hotkeys(self, key):
+        """本键之外其它热键的当前值，用来判撞。"""
+        return [
+            str(self.app.config_get(k, ""))
+            for k in (v[2] for v in self._HOTKEY_ROWS.values())
+            if k != key
+        ]
 
     def _begin_capture(self, target):
         if self.capturing:
@@ -602,9 +711,8 @@ class SettingsPanel(NSObject):
         if not self.capturing:
             return
         field, _btn, key = self._capture_widgets()
-        other = "hotkey" if key == "palette_hotkey" else "palette_hotkey"
-        if hk == str(self.app.config_get(other, "")):
-            logger.info("settings: %s collides with %s", hk, other)
+        if hk in self._other_hotkeys(key):
+            logger.info("settings: %s collides with another hotkey", hk)
             field.setStringValue_(symbol_for(str(self.app.config_get(key, ""))))
             self._finish_capture(cancel=True)
             return
@@ -618,13 +726,24 @@ class SettingsPanel(NSObject):
     def resetPaletteHotkey_(self, sender):
         self._reset_hotkey("palette_hotkey")
 
+    def startMapCapture_(self, sender):
+        self._begin_capture("map")
+
+    def resetMapHotkey_(self, sender):
+        self._reset_hotkey("map_hotkey")
+
     def _reset_hotkey(self, key):
         """恢复出厂默认；捕获进行中则先取消捕获。"""
         if self.capturing:
             self._finish_capture(cancel=True)
         default = cfg.DEFAULTS[key]
-        field = self.paletteField if key == "palette_hotkey" else self.hotkeyField
-        field.setStringValue_(symbol_for(default))
+        field_name = next(
+            (v[0] for v in self._HOTKEY_ROWS.values() if v[2] == key),
+            "hotkeyField",
+        )
+        field = getattr(self, field_name, None)
+        if field is not None:
+            field.setStringValue_(symbol_for(default))
         self.app.apply_config(key, default)
 
     def cancelCapture_(self, _):
@@ -654,9 +773,54 @@ class SettingsPanel(NSObject):
         vocab.reveal_corrections()
 
     def openDataDir_(self, sender):
+        """打开数据目录本身，不是里面某个文件。"""
         import subprocess
 
-        subprocess.Popen(["open", "-R", vocab.DATA_DIR])
+        paths.ensure()
+        subprocess.Popen(["open", str(paths.root())])
+
+    def chooseDataDir_(self, sender):
+        """选一个新的数据目录。
+
+        只改配置，**不搬已有数据**——搬文件是破坏性操作，静默搬运容易丢东西。
+        改完由下一次写入生效，并在面板上告诉用户旧数据还在原处。
+        """
+        from AppKit import NSOpenPanel
+
+        panel = NSOpenPanel.openPanel()
+        panel.setCanChooseFiles_(False)
+        panel.setCanChooseDirectories_(True)
+        panel.setAllowsMultipleSelection_(False)
+        panel.setCanCreateDirectories_(True)
+        panel.setPrompt_("选择")
+        panel.setMessage_("选择存放历史、账本与截图缓存的位置。已有数据不会被搬动。")
+        if panel.runModal() != 1:  # NSModalResponseOK
+            return
+        chosen = panel.URLs()[0].path()
+        cfg_now = cfg.load()
+        cfg_now["data_dir"] = chosen
+        cfg.save(cfg_now)
+        _show_notice(f"数据目录已改为 {chosen}。已有数据仍在原处，需要时请手动搬。")
+
+    def openScreenRecording_(self, sender):
+        """打开「屏幕录制」隐私面板。
+
+        先真的触发一次抓屏请求：系统只有在应用**尝试过**抓屏后才会把它列进
+        那个面板，否则用户找不到可勾选的条目（与辅助功能那边同一个坑）。
+        """
+        try:
+            from .map import capture
+
+            capture.has_screen_permission()
+        except Exception:
+            logger.debug("settings: screen probe failed", exc_info=True)
+        try:
+            subprocess.Popen(
+                ["open",
+                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]
+            )
+        except Exception:
+            logger.debug("settings: open screen recording pane failed", exc_info=True)
 
     def openGitHub_(self, sender):
         webbrowser.open(GITHUB_URL)

@@ -7,6 +7,7 @@ import wave
 import pyaudio
 
 from . import log as log_mod
+from . import paths
 
 logger = log_mod.get_logger()
 
@@ -15,14 +16,15 @@ FORMAT = pyaudio.paInt16
 CHANNELS = 1
 RATE = 16000
 
-TEMP_DIR = os.path.expanduser("~/.voice-input/tmp")
+# 路径在运行时解析（paths.temp_dir），不在 import 时定死
 
 
 def _clean_temp_dir():
     try:
-        if os.path.exists(TEMP_DIR):
-            shutil.rmtree(TEMP_DIR)
-        os.makedirs(TEMP_DIR, exist_ok=True)
+        temp = paths.temp_dir()
+        if os.path.exists(temp):
+            shutil.rmtree(temp)
+        os.makedirs(temp, exist_ok=True)
     except Exception:
         pass
 
@@ -195,8 +197,8 @@ class Recorder:
             logger.warning("recording: no frames captured")
             return None
 
-        os.makedirs(TEMP_DIR, exist_ok=True)
-        path = os.path.join(TEMP_DIR, "recording.wav")
+        os.makedirs(paths.temp_dir(), exist_ok=True)
+        path = os.path.join(str(paths.temp_dir()), "recording.wav")
         with wave.open(path, "wb") as wf:
             wf.setnchannels(CHANNELS)
             wf.setsampwidth(2)

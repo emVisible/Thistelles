@@ -2,22 +2,17 @@ import json
 import os
 from datetime import datetime
 
-DATA_DIR = os.path.expanduser("~/.voice-input")
-HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
-
-
-def _ensure_dir():
-    os.makedirs(DATA_DIR, exist_ok=True)
+from . import paths
 
 
 def _save(entries: list[dict]):
-    _ensure_dir()
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+    paths.ensure()
+    with open(paths.history_file(), "w", encoding="utf-8") as f:
         json.dump(entries, f, ensure_ascii=False, indent=2)
 
 
 def add(text: str, history_limit: int = 100):
-    _ensure_dir()
+    paths.ensure()
     entries = load()
     entry = {"text": text, "time": datetime.now().strftime("%m-%d %H:%M")}
 
@@ -30,11 +25,10 @@ def add(text: str, history_limit: int = 100):
 
 
 def load() -> list[dict]:
-    _ensure_dir()
-    if not os.path.exists(HISTORY_FILE):
+    if not os.path.exists(paths.history_file()):
         return []
     try:
-        with open(HISTORY_FILE, encoding="utf-8") as f:
+        with open(paths.history_file(), encoding="utf-8") as f:
             data = json.load(f)
             return data if isinstance(data, list) else []
     except (json.JSONDecodeError, OSError):
@@ -42,7 +36,7 @@ def load() -> list[dict]:
 
 
 def clear():
-    _ensure_dir()
+    paths.ensure()
     _save([])
 
 

@@ -25,13 +25,20 @@ from AppKit import (
     NSTextAlignmentLeft,
     NSTextAlignmentRight,
     NSTextField,
+    NSImage,
+    NSTextAttachment,
     NSTextView,
     NSView,
     NSWindow,
     NSWorkspace,
     NSApplicationDidBecomeActiveNotification,
 )
-from Foundation import NSMutableAttributedString, NSNotificationCenter, NSObject
+from Foundation import (
+    NSAttributedString,
+    NSMutableAttributedString,
+    NSNotificationCenter,
+    NSObject,
+)
 
 from Quartz import CGColorCreateGenericRGB
 
@@ -351,6 +358,7 @@ class Palette(NSObject):
         self._pick = None
         self._rows = []
         self._snippet_edit = False
+        self._hidden_for_capture = False
         self._editing_token = None
         self._return_held = False
         self._target = ("", "")
@@ -439,6 +447,34 @@ class Palette(NSObject):
     def close(self):
         self._shut_down(True)
 
+    def hide_for_capture(self):
+        """截图前临时藏起来，但**不算关闭**。
+
+        为什么不能直接 `close()`：close 会 `_activate_target()` 把焦点还给
+        打开面板时的那个应用，同时把 `_open` 置假。结果是框选完面板已经没了，
+        截图也就没法放回面板里。
+
+        这里只做两件事：窗口 orderOut、记住自己原本是开着的。框选结束后
+        调 `restore_after_capture()` 原样回来。
+        """
+        self._hidden_for_capture = bool(self._open)
+        win = self.window
+        if win is not None:
+            # 立刻隐藏，不要动画：框选层马上要全屏出现，动画会盖在它上面。
+            self._gen = motion.next_generation(self._gen)
+            win.orderOut_(None)
+            win.setAlphaValue_(1.0)
+            win.setFrameOrigin_(self._origin())
+
+    def restore_after_capture(self):
+        """框选完把面板放回来。原本没开就什么都不做。"""
+        if getattr(self, "_hidden_for_capture", False):
+            self._hidden_for_capture = False
+            win = self.window
+            if win is not None:
+                win.orderFrontRegardless()
+                self._focus_slip()
+
     def _shut_down(self, restore):
         was = self._open
         self._open = False
@@ -479,26 +515,154 @@ class Palette(NSObject):
 
     def send(self):
         text = self._plain().strip()
-        if not text:
+        has_images = self.attachment_count() > 0
+        # 有图时即使没有文字也要能送出——一张截图本身就是内容。
+        if not text and not has_images:
             return
         target = self._target
+        rtf = self._export_rtf() if has_images else None
         self._pick = None
         self._cancel_return_hold()
         self._shut_down(True)
         self._set_text("")
         try:
-            self.app.commit_palette(text, target)
+            if has_images:
+                self.app.commit_palette_rich(text, rtf, target)
+            else:
+                self.app.commit_palette(text, target)
         except Exception:
             logger.exception("palette: commit failed")
+
+    def _export_rtf(self):
+        """把输入框导出成 RTF（含图片附件）。
+
+        为什么是 RTF 而不是 RTFD：RTFD 是「带附件目录」的包格式，需要落盘；
+        RTF 能把图片内联进去（NSTextAttachment 的图像会转成图片段），
+        目标应用拿到一种剪贴板类型就能还原图文。
+        """
+        if self.slip is None:
+            return None
+        try:
+            storage = self.slip.textStorage()
+            if storage is None or storage.length() == 0:
+                return None
+            data = storage.RTFDFromRange_documentAttributes_(
+                (0, storage.length()), None
+            )
+            return bytes(data) if data else None
+        except Exception:
+            logger.exception("palette: 导出 RTF 失败")
+            return None
+
 
     def _insert_text(self, text):
         text = (text or "").strip()
         if not text or not self._open or self.slip is None:
             return
+        # 输入框里有图片时**不能**走 _set_text：它用 `setString_` 整体重写，
+        # 而 _plain() 把附件压成了 `￼` 占位符，写回去图就没了。
+        # 这类情况一律在末尾追加，不让全文重写碰到附件。
+        if self.attachment_count() > 0:
+            self._append_text(text)
+            return
         cur = self._plain()
         if cur and not cur[-1].isspace():
             text = " " + text
         self._set_text(cur + text)
+
+    def _append_text(self, text):
+        """在末尾追加纯文本，保留已有附件。"""
+        try:
+            from Foundation import NSAttributedString
+
+            storage = self.slip.textStorage()
+            if storage is None:
+                return
+            if storage.length() > 0:
+                text = " " + text
+            piece = NSAttributedString.alloc().initWithString_(text)
+            if piece is None:
+                return
+            end = int(storage.length())
+            self.slip.setSelectedRange_((end, 0))
+            storage.appendAttributedString_(piece)
+            self.slip.setSelectedRange_((int(storage.length()), 0))
+        except Exception:
+            logger.exception("palette: 追加文字失败")
+
+    def _insert_image(self, png):
+        """把一张截图放进输入框，作为可粘贴的图片附件。
+
+        为什么走 NSTextAttachment 而不是「保存路径 + 插入路径文字」：
+        用户要的是「图片和文字一起管理再粘贴」。附件在 text storage 里，
+        复制时会被序列化成图片类型，粘到微信 / 邮件里就是图，不是一段路径。
+
+        纯文本导出（`self._plain()`）拿不到它——这是有意的：文字补全和
+        片段展开只看字，把图片当成文字会让那些逻辑崩掉。
+        """
+        if not png or not self._open or self.slip is None:
+            return False
+        try:
+            from Foundation import NSData
+
+            data = NSData.dataWithBytes_length_(png, len(png))
+            image = NSImage.alloc().initWithData_(data)
+            if image is None:
+                return False
+            size = image.size()
+            if size.width <= 0 or size.height <= 0:
+                return False
+            # 大图缩到输入框宽度的八成，否则一张 4K 截图会把面板撑爆
+            max_w = max(120.0, self.slip.bounds().size.width * 0.8)
+            if size.width > max_w:
+                scale = max_w / size.width
+                image.setSize_((size.width * scale, size.height * scale))
+
+            attachment = NSTextAttachment.alloc().init()
+            attachment.setImage_(image)
+            attr = NSAttributedString.attributedStringWithAttachment_(attachment)
+
+            storage = self.slip.textStorage()
+            end = storage.length()
+            self.slip.setSelectedRange_((end, 0))
+            storage.appendAttributedString_(attr)
+            # 图后面补一个换行，方便接着打字
+            newline = NSAttributedString.alloc().initWithString_("\n")
+            if newline is not None:
+                storage.appendAttributedString_(newline)
+            return True
+        except Exception:
+            logger.exception("palette: 插入图片失败")
+            return False
+
+    def attachment_count(self):
+        """输入框里有几张图。导出与投递时用来判断要不要走富文本路径。"""
+        if self.slip is None:
+            return 0
+        try:
+            storage = self.slip.textStorage()
+            length = storage.length()
+            total = 0
+            index = 0
+            while index < length:
+                result = storage.attribute_atIndex_effectiveRange_(
+                    "NSAttachment", index, None
+                )
+                # PyObjC 返回的是 (value, NSRange) 元组，不是单个值。
+                # 早期写成 `value, effective = ...` 也行，但那要求长度恰好为 2；
+                # 用下标更稳，也更能容忍 None。
+                value = result[0] if result else None
+                effective = result[1] if result and len(result) > 1 else None
+                if value is not None:
+                    total += 1
+                    # 跳过整个附件的范围，避免同一张图被数多次
+                    end = int(effective[1]) if effective else index + 1
+                    index = max(index + 1, end)
+                else:
+                    index += 1
+            return total
+        except Exception:
+            return 0
 
     def _pulse_amp(self, amplitude, elapsed):
         waveform.drive(self.thorn, amplitude, elapsed or "")

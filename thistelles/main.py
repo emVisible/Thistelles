@@ -12,12 +12,14 @@ from . import hotkeys
 from . import inserter as ins
 from . import log as log_mod
 from . import notifications as notif
+from . import paths
 from . import pipe
 from . import profile_pack
 from . import recorder
 from . import transcriber
 from . import vocab
 from . import waveform
+from .map import runner as map_runner
 
 logger = log_mod.get_logger()
 
@@ -81,7 +83,7 @@ def _asset_path(name: str) -> str:
 def _play_sound(name: str):
     from AppKit import NSSound
 
-    path = os.path.expanduser(f"~/.voice-input/sounds/{name}.wav")
+    path = str(paths.sounds_dir() / f"{name}.wav")
     if not os.path.exists(path):
         path = _asset_path(f"{name}.wav")
     if not os.path.exists(path):
@@ -411,6 +413,15 @@ class VoiceInputApp(rumps.App):
         elif key == "palette_hotkey":
             cfg.save(self._config)
             self._sync_hotkey()
+        elif key == "map_hotkey":
+            cfg.save(self._config)
+            self._sync_hotkey()
+        elif key == "map_mode":
+            # 无注册期副作用：map_runner.run 每次调用时直读。
+            cfg.save(self._config)
+        elif key == "map_cache_max_bytes":
+            # 同上。改小后下一次 Map 会顺手 prune。
+            cfg.save(self._config)
         elif key == "mode":
             cfg.save(self._config)
             threading.Thread(
@@ -499,9 +510,11 @@ class VoiceInputApp(rumps.App):
         try:
             if self._hotkey_listener is None:
                 tap = hotkeys.HotkeyTap(
-                    hotkey_str, on_press, on_release, self._on_palette_hotkey
+                    hotkey_str, on_press, on_release, self._on_palette_hotkey,
+                    self._on_map_hotkey,
                 )
                 self._bind_palette(tap)
+                self._bind_map(tap)
                 if not tap.start():
                     logger.error(
                         "hotkey: failed to register (accessibility?) — "
@@ -514,6 +527,7 @@ class VoiceInputApp(rumps.App):
             else:
                 self._hotkey_listener.update_hotkey(hotkey_str)
                 self._bind_palette(self._hotkey_listener)
+                self._bind_map(self._hotkey_listener)
                 logger.info("hotkey: updated (%s)", hotkey_str)
         except ValueError:
             logger.exception("hotkey: invalid config, falling back to default")
@@ -523,6 +537,128 @@ class VoiceInputApp(rumps.App):
     def _on_palette_hotkey(self):
         # tap 线程只入队；面板是 AppKit，必须在主线程动。
         self._queue.put(("palette_toggle", None))
+
+    def _on_map_hotkey(self):
+        # 同上：tap 线程只入队。
+        self._queue.put(("map_capture", None))
+
+    def _bind_map(self, tap):
+        raw = str(self._config.get("map_hotkey") or "")
+        try:
+            tap.update_map(raw)
+            logger.info("map hotkey: %s", raw)
+            return
+        except ValueError:
+            logger.warning("map hotkey rejected: %s", raw)
+        fallback = str(cfg.DEFAULTS["map_hotkey"])
+        if fallback != raw:
+            self._config["map_hotkey"] = fallback
+            try:
+                cfg.save(self._config)
+            except Exception:
+                logger.exception("map hotkey: save failed")
+            try:
+                tap.update_map(fallback)
+                logger.info("map hotkey: %s", fallback)
+                return
+            except ValueError:
+                logger.warning("map hotkey default rejected")
+        tap.clear_map()
+
+    _pins: list = []
+
+    def _run_map(self):
+        """人按键：框选 → 落盘 → 贴图。
+
+        人的路径与 AI 不同：**先框选**，只截我圈的那块；截完直接贴到屏幕上
+        （Snipaste 的 F3 心智），不读文字。
+        """
+        from .map import selection
+
+        # 面板开着时先藏起来：框选要看到真实屏幕，而不是自己的输入框。
+        # 注意用 hide_for_capture 而不是 close——close 会把焦点还给别的应用，
+        # 框选完就没处可放了。
+        if self._palette is not None and self._palette.is_open():
+            self._palette.hide_for_capture()
+
+        def on_selected(rect):
+            # 无论截成没截成，面板都要回来。
+            if self._palette is not None:
+                self._palette.restore_after_capture()
+            if rect is None:
+                logger.info("map: 框选取消")
+                return
+            self._capture_rect(rect)
+
+        try:
+            self._selection = selection.SelectionOverlay(on_done=on_selected)
+            self._selection.begin()
+        except Exception:
+            logger.exception("map: 框选层打不开")
+            notify(self._tr("notify_title"), "Map 框选失败", "")
+
+    def _capture_rect(self, rect):
+        """框选完成后的实际抓取。"""
+        try:
+            outcome = map_runner.run(
+                self_pid=os.getpid(),
+                invoked_by="human",
+                configured_mode=str(self._config.get("map_mode") or "human"),
+                cache_max_bytes=int(self._config.get("map_cache_max_bytes") or 0)
+                or 209715200,
+                rect=rect,
+            )
+        except Exception:
+            logger.exception("map: run failed")
+            notify(self._tr("notify_title"), "Map 出错了", "")
+            return
+        logger.info("map: %s", outcome.status_line())
+
+        if outcome.ok and outcome.shot_path:
+            # 两种去处，取决于面板开没开：
+            # - 面板开着 → 图进输入框，和文字一起管理、一起粘贴（富文本用途）
+            # - 面板关着 → 贴到屏幕上并自动复制（Snipaste 用途）
+            if self._palette is not None and self._palette.is_open():
+                self._send_shot_to_palette(outcome.shot_path)
+            else:
+                self._pin_shot(outcome.shot_path, rect)
+        notify(self._tr("notify_title"), outcome.status_line(), "")
+
+    def _send_shot_to_palette(self, path):
+        """把截图放进聚合 input 的输入框。失败时退化成复制到剪贴板。"""
+        try:
+            from .map import pin
+
+            with open(path, "rb") as f:
+                data = f.read()
+            if self._palette is not None and self._palette._insert_image(data):
+                logger.info("map: 截图已放入输入面板")
+            else:
+                pin.copy_png_to_clipboard(data)
+                logger.info("map: 面板插入失败，已复制到剪贴板")
+        except Exception:
+            logger.exception("map: 送图到面板失败")
+
+    def _pin_shot(self, path, rect=None):
+        """把一张截图钉到屏幕上，并复制到剪贴板。
+
+        `rect` 是框选的屏幕矩形（左上原点）。给了它，贴图就**停在原来的位置**
+        而不是跑到鼠标旁边——这是「截的那块就该在原来那块」的直觉。
+        """
+        try:
+            from .map import pin
+
+            with open(path, "rb") as f:
+                data = f.read()
+            pinned = pin.PinnedImage(data, rect=rect)
+            if pinned.show():
+                self._pins.append(pinned)
+                self._pins = [p for p in self._pins if not p.closed]
+                # 自动复制：截完立刻能粘
+                if pin.copy_png_to_clipboard(data):
+                    logger.info("map: 已复制到剪贴板")
+        except Exception:
+            logger.exception("map: 贴图失败")
 
     def _bind_palette(self, tap):
         raw = str(self._config.get("palette_hotkey") or "")
@@ -632,6 +768,9 @@ class VoiceInputApp(rumps.App):
 
         elif action == "palette_toggle":
             self._toggle_palette()
+
+        elif action == "map_capture":
+            self._run_map()
 
         elif action == "palette_text":
             if data and self._slip_open and self._palette is not None:
@@ -1028,6 +1167,60 @@ class VoiceInputApp(rumps.App):
         logger.info("palette: send %d chars -> %s", len(text), where or "?")
         self._output_text(text, "slip", target=target, min_delay=200)
 
+    def commit_palette_rich(self, text, rtf, target):
+        """送出带图的富文本。
+
+        与 commit_palette 的区别只在投递方式：不能走 `_output_text`（它基于
+        纯文本 + pbcopy）。这里直接把 RTF 写进剪贴板，再模拟 Cmd+V。
+
+        为什么要同时写纯文本：有些目标（终端、搜索框）只认文字，拿到 RTF
+        会一片空白。两种格式都写，由目标自己挑能用的一种。
+        """
+        target = target or (0, "")
+        where = target[1] if target else ""
+        logger.info(
+            "palette: send rich (%d chars, rtf %s) -> %s",
+            len(text or ""),
+            f"{len(rtf)}B" if rtf else "none",
+            where or "?",
+        )
+        ok = False
+        try:
+            from AppKit import NSPasteboard, NSPasteboardTypeRTF, NSPasteboardTypeString
+            from Foundation import NSData
+
+            board = NSPasteboard.generalPasteboard()
+            board.clearContents()
+            types = [NSPasteboardTypeString]
+            if rtf:
+                types.insert(0, NSPasteboardTypeRTF)
+            board.declareTypes_owner_(types, None)
+            if rtf:
+                board.setData_forType_(
+                    NSData.dataWithBytes_length_(rtf, len(rtf)), NSPasteboardTypeRTF
+                )
+            if text:
+                board.setString_forType_(text, NSPasteboardTypeString)
+            ok = True
+        except Exception:
+            logger.exception("rich: 写剪贴板失败")
+
+        if not ok:
+            # 失败就退回纯文本路径，别让人以为送出去了
+            if text:
+                self._output_text(text, "slip", target=target, min_delay=200)
+            return
+
+        # 剪贴板已就绪，模拟粘贴到记下的目标
+        try:
+            pid = int(target[0]) if target and target[0] else 0
+            from . import inserter as ins
+
+            pasted = ins.paste_at_cursor(pid)
+            logger.info("rich: paste -> %s", pasted)
+        except Exception:
+            logger.exception("rich: 粘贴失败")
+
     def note_ripened(self, text):
         preview = (text[:60] + "…") if text and len(text) > 60 else (text or "")
         notify(self._tr("notify_title"), self._tr("notify_ripened"), preview)
@@ -1318,8 +1511,8 @@ def main():
         return
 
     import fcntl
-    os.makedirs(os.path.expanduser("~/.voice-input"), exist_ok=True)
-    lock_fh = open(os.path.expanduser("~/.voice-input/app.lock"), "w")
+    paths.ensure()
+    lock_fh = open(paths.lock_file(), "w")
     try:
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

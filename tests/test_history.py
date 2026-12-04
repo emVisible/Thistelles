@@ -3,19 +3,16 @@ import tempfile
 import unittest
 
 from thistelles import history as hist
+from thistelles import paths
 
 
 class HistoryTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
-        self._orig_file = hist.HISTORY_FILE
-        self._orig_dir = hist.DATA_DIR
-        hist.DATA_DIR = self._tmp
-        hist.HISTORY_FILE = os.path.join(self._tmp, "history.json")
+        paths.set_root(self._tmp)
 
     def tearDown(self):
-        hist.DATA_DIR = self._orig_dir
-        hist.HISTORY_FILE = self._orig_file
+        paths.set_root(None)
 
     def test_add_orders_newest_first(self):
         hist.add("first", 10)
@@ -73,7 +70,7 @@ class HistoryTest(unittest.TestCase):
         self.assertLess(content.index("two"), content.index("one"))
 
     def test_corrupt_file_returns_empty(self):
-        with open(hist.HISTORY_FILE, "w") as f:
+        with open(paths.history_file(), "w") as f:
             f.write("not json")
         self.assertEqual(hist.load(), [])
 

@@ -12,9 +12,7 @@ import sqlite3
 
 logger = logging.getLogger(__name__)
 
-DATA_DIR = os.path.expanduser("~/.voice-input")
-SNIPPETS_MD = os.path.join(DATA_DIR, "snippets.md")
-SNIPPETS_DB = os.path.join(DATA_DIR, "snippets.db")
+from . import paths
 
 _MIGRATED_KEY = "migrated_md"
 
@@ -242,7 +240,7 @@ def _valid_body(body) -> bool:
 
 
 def _db_file(db_path=None) -> str:
-    return SNIPPETS_DB if db_path is None else db_path
+    return paths.snippets_db() if db_path is None else db_path
 
 
 def _connect(db_path=None) -> sqlite3.Connection:
@@ -366,11 +364,11 @@ def _migrate_md_once(conn: sqlite3.Connection):
     ).fetchone()
     if marker is not None:
         return
-    if not os.path.isfile(SNIPPETS_MD):
+    if not os.path.isfile(paths.path("snippets.md")):
         # 不创建 md；下次启动若出现旧文件，仍有机会导入一次。
         return
     try:
-        with open(SNIPPETS_MD, encoding="utf-8") as f:
+        with open(paths.path("snippets.md"), encoding="utf-8") as f:
             table = parse_snippets(f.read())
     except Exception:
         logger.exception("snippets: md read failed")

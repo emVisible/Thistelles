@@ -12,11 +12,8 @@ import threading
 import unicodedata
 from datetime import datetime
 
+from . import paths
 from . import tok
-
-DATA_DIR = os.path.expanduser("~/.voice-input")
-LEDGER_FILE = os.path.join(DATA_DIR, "ledger.json")
-PHRASES_FILE = os.path.join(DATA_DIR, "phrases.json")
 
 LEDGER_LIMIT = 2000
 RIPEN_MIN_COUNT = 3
@@ -72,12 +69,12 @@ def _write(path: str, data: list):
 
 def load_ledger() -> list[dict]:
     with _lock:
-        return _read(LEDGER_FILE)
+        return _read(paths.ledger_file())
 
 
 def load_phrases() -> list[dict]:
     with _lock:
-        return _read(PHRASES_FILE)
+        return _read(paths.phrases_file())
 
 
 def record(text: str, origin: str, app_id: str = "", app_name: str = ""):
@@ -87,7 +84,7 @@ def record(text: str, origin: str, app_id: str = "", app_name: str = ""):
     if not norm:
         return
     with _lock:
-        entries = _read(LEDGER_FILE)
+        entries = _read(paths.ledger_file())
         entries.insert(0, {
             "text": shown,
             "time": _now(),
@@ -95,8 +92,8 @@ def record(text: str, origin: str, app_id: str = "", app_name: str = ""):
             "app": app_id,
             "app_name": app_name,
         })
-        _write(LEDGER_FILE, entries[:LEDGER_LIMIT])
-        phrases = _read(PHRASES_FILE)
+        _write(paths.ledger_file(), entries[:LEDGER_LIMIT])
+        phrases = _read(paths.phrases_file())
         changed = False
         for phrase in phrases:
             if normalize(phrase.get("text") or "") != norm:
@@ -109,7 +106,7 @@ def record(text: str, origin: str, app_id: str = "", app_name: str = ""):
             changed = True
             break
         if changed:
-            _write(PHRASES_FILE, phrases)
+            _write(paths.phrases_file(), phrases)
 
 
 def repetition(entries: list[dict], text: str) -> int:
@@ -150,9 +147,9 @@ def can_ripen(text: str, entries: list[dict] | None = None, phrases: list[dict] 
     if entries is None or phrases is None:
         with _lock:
             if entries is None:
-                entries = _read(LEDGER_FILE)
+                entries = _read(paths.ledger_file())
             if phrases is None:
-                phrases = _read(PHRASES_FILE)
+                phrases = _read(paths.phrases_file())
     return _can_ripen(text, entries, phrases)
 
 
@@ -162,7 +159,7 @@ def ripen(text: str, app_name: str = "") -> bool:
     if not normalize(shown):
         return False
     with _lock:
-        phrases = _read(PHRASES_FILE)
+        phrases = _read(paths.phrases_file())
         if _is_phrase(phrases, shown):
             return False
         phrases.insert(0, {
@@ -171,14 +168,14 @@ def ripen(text: str, app_name: str = "") -> bool:
             "uses": 0,
             "apps": [app_name] if app_name else [],
         })
-        _write(PHRASES_FILE, phrases)
+        _write(paths.phrases_file(), phrases)
     return True
 
 
 def bias_terms() -> list[str]:
     """短刺注入下一次听写。长句留在面板里，不进识别上下文。"""
     with _lock:
-        phrases = _read(PHRASES_FILE)
+        phrases = _read(paths.phrases_file())
     phrases = sorted(phrases, key=lambda p: int(p.get("uses") or 0), reverse=True)
     out: list[str] = []
     for phrase in phrases:
@@ -360,9 +357,9 @@ def complete(
     if entries is None or phrases is None:
         with _lock:
             if entries is None:
-                entries = _read(LEDGER_FILE)
+                entries = _read(paths.ledger_file())
             if phrases is None:
-                phrases = _read(PHRASES_FILE)
+                phrases = _read(paths.phrases_file())
     return _complete(draft, entries, phrases)
 
 
@@ -375,15 +372,15 @@ def suggest(
     if entries is None or phrases is None:
         with _lock:
             if entries is None:
-                entries = _read(LEDGER_FILE)
+                entries = _read(paths.ledger_file())
             if phrases is None:
-                phrases = _read(PHRASES_FILE)
+                phrases = _read(paths.phrases_file())
     return _suggest(draft, front_app, entries, phrases)
 
 
 def export_text(title: str = "已结的刺") -> str:
     with _lock:
-        phrases = _read(PHRASES_FILE)
+        phrases = _read(paths.phrases_file())
     if not phrases:
         return ""
     blocks = [title]

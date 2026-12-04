@@ -18,6 +18,11 @@ dependencies = [
     "opencc-python-reimplemented>=0.1.7",
     "mlx-whisper>=0.4.0",
     "pyobjc-framework-UserNotifications>=10.0",
+    # Map：抓截图（ScreenCaptureKit）与读文字（Vision）。
+    # 这两个不声明的话，本机测试环境装了、应用运行环境却没有——
+    # 表现是设置面板显示「屏幕录制未授权」，而系统 TCC 里明明是允许的。
+    "pyobjc-framework-ScreenCaptureKit>=10.0",
+    "pyobjc-framework-Vision>=10.0",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

@@ -1,8 +1,7 @@
 import json
 import os
 
-DATA_DIR = os.path.expanduser("~/.voice-input")
-CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+from . import paths
 
 # 投递路由（ADR 020）：按前台应用覆盖 output_mode。
 # 只管「投到哪」，不管「认什么」——识别侧的应用上下文是另一件事。
@@ -14,6 +13,12 @@ CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 DEFAULTS = {
     "hotkey": "cmd+shift+'",
     "palette_hotkey": "cmd+shift+;",
+    # Map：截图 + 状态行。与听写、面板三键相邻，形成一组肌肉记忆。
+    "map_hotkey": "cmd+shift+.",
+    # Map 的档位：fast = 给区域与短标签（人按键）；full = 给完整文本（AI 调用）。
+    "map_mode": "human",
+    # 截图缓存上限（字节）。按总大小封顶，不按条数——截图体积差异太大。
+    "map_cache_max_bytes": 209715200,  # 200 MB，字面量：DEFAULTS 必须能被 ast.literal_eval 解析
     "language": "zh-CN",
     "ui_language": "zh-CN",
     "history_limit": 100,
@@ -29,6 +34,10 @@ DEFAULTS = {
     "model_idle_unload_min": 30,
     "input_device_name": "",
     "model_variant": "fp16",
+    # 数据目录。空字符串 = 用默认 ~/.voice-input。
+    # config.json 本身永远在默认目录（它是发现配置的锚点，不能跟着配置走），
+    # 其余数据（历史、账本、截图缓存）跟随这一项。见 thistelles/paths.py。
+    "data_dir": "",
     # 必须是字面量：tests/test_wiring.py 用 ast.literal_eval 解析 DEFAULTS，
     # 换成 dict(DEFAULT_APP_ROUTES) 会让那个守卫直接 KeyError。
     "app_routes": {
@@ -39,6 +48,8 @@ DEFAULTS = {
 }
 
 OUTPUT_MODES = ["paste", "both", "clipboard"]
+# Map 的两种用法。注意：不是速度档，是人要图 / AI 要结构这两种不同产物。
+MAP_MODES = ["human", "ai"]
 HOTKEY_MODES = ["toggle", "ptt"]
 MODEL_VARIANTS = ["fp16", "q4"]
 UI_LANGUAGES = ["zh-CN", "en-US"]
@@ -56,15 +67,15 @@ def _sanitize_number(cfg: dict, key: str, default, minimum: float = 0.0):
 
 
 def _ensure_dir():
-    os.makedirs(DATA_DIR, exist_ok=True)
+    paths.ensure()
 
 
 def load():
     _ensure_dir()
-    if not os.path.exists(CONFIG_FILE):
+    if not os.path.exists(paths.config_path()):
         return dict(DEFAULTS)
     try:
-        with open(CONFIG_FILE, encoding="utf-8") as f:
+        with open(paths.config_path(), encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return dict(DEFAULTS)
@@ -75,6 +86,11 @@ def load():
             cfg["output_mode"] = DEFAULTS["output_mode"]
         if cfg.get("hotkey_mode") not in HOTKEY_MODES:
             cfg["hotkey_mode"] = DEFAULTS["hotkey_mode"]
+        # 旧版本存过 "fast" / "full" 这类档位名。它们是同一功能的两个速度，
+        # 不是 human / ai 这两种不同用法。见到就归位，否则配置会一直把
+        # 新模式判成非法值，退回默认——表现是「改了设置没生效」。
+        if cfg.get("map_mode") not in MAP_MODES:
+            cfg["map_mode"] = DEFAULTS["map_mode"]
         _sanitize_number(cfg, "auto_stop_silence_s", DEFAULTS["auto_stop_silence_s"])
         _sanitize_number(cfg, "max_record_s", DEFAULTS["max_record_s"])
         _sanitize_number(cfg, "model_idle_unload_min", DEFAULTS["model_idle_unload_min"])
@@ -95,7 +111,8 @@ def load():
 
 def save(cfg):
     _ensure_dir()
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+    paths.config_path().parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.config_path(), "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 

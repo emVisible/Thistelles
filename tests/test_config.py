@@ -3,19 +3,17 @@ import tempfile
 import unittest
 
 from thistelles import config as cfg
+from thistelles import paths
 
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
-        self._orig_dir = cfg.DATA_DIR
-        self._orig_file = cfg.CONFIG_FILE
-        cfg.DATA_DIR = self._tmp
-        cfg.CONFIG_FILE = os.path.join(self._tmp, "config.json")
+        # config.json 是发现配置的锚点；测试必须把它也挪走，否则会写进用户真实目录。
+        paths.set_root(self._tmp, config_dir=self._tmp)
 
     def tearDown(self):
-        cfg.DATA_DIR = self._orig_dir
-        cfg.CONFIG_FILE = self._orig_file
+        paths.set_root(None)
 
     def test_defaults_when_missing(self):
         c = cfg.load()
@@ -48,13 +46,13 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c["max_record_s"], 600)
 
     def test_corrupt_file_returns_defaults(self):
-        with open(cfg.CONFIG_FILE, "w") as f:
+        with open(paths.config_path(), "w") as f:
             f.write("{not json")
         self.assertEqual(cfg.load(), dict(cfg.DEFAULTS))
 
     def test_non_dict_json_returns_defaults(self):
         cfg.save({})
-        with open(cfg.CONFIG_FILE, "w") as f:
+        with open(paths.config_path(), "w") as f:
             f.write("[1, 2, 3]")
         self.assertEqual(cfg.load(), dict(cfg.DEFAULTS))
 

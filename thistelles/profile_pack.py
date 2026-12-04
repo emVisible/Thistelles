@@ -1,4 +1,4 @@
-"""用户资料包：把 ~/.voice-input/ 里的数据文件打成一个 zip，或反向导入。
+"""用户资料包：把数据目录里的文件打成一个 zip，或反向导入。
 
 这里只做纯文件操作，不碰 AppKit。片段是 sqlite（snippets.db），其余仍是文件。
 
@@ -11,11 +11,11 @@ import os
 import tempfile
 import zipfile
 
-from . import snippets
+from . import paths, snippets
 
 logger = logging.getLogger(__name__)
 
-DATA_DIR = os.path.expanduser("~/.voice-input")
+
 
 ALLOWED_FILES = (
     "config.json",
@@ -33,7 +33,7 @@ _SNIPPET_DB = "snippets.db"
 
 
 def _data_dir(data_dir) -> str:
-    return DATA_DIR if data_dir is None else data_dir
+    return paths.root() if data_dir is None else data_dir
 
 
 def _safe_name(raw: str) -> str | None:

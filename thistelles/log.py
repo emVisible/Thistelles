@@ -4,8 +4,7 @@ import sys
 import threading
 from logging.handlers import RotatingFileHandler
 
-DATA_DIR = os.path.expanduser("~/.voice-input")
-LOG_FILE = os.path.join(DATA_DIR, "app.log")
+from . import paths
 
 # 有界化：单文件 1MB，保留 2 个滚动备份，总量上限 ~3MB。
 _MAX_LOG_BYTES = 1_000_000
@@ -24,7 +23,7 @@ def get_logger() -> logging.Logger:
         if _logger is not None:
             return _logger
 
-        os.makedirs(DATA_DIR, exist_ok=True)
+        paths.ensure()
 
         _logger = logging.getLogger("thistelles")
         _logger.setLevel(logging.DEBUG)
@@ -35,7 +34,7 @@ def get_logger() -> logging.Logger:
         )
 
         fh = RotatingFileHandler(
-            LOG_FILE, maxBytes=_MAX_LOG_BYTES, backupCount=_LOG_BACKUPS,
+            str(paths.log_file()), maxBytes=_MAX_LOG_BYTES, backupCount=_LOG_BACKUPS,
             encoding="utf-8",
         )
         fh.setLevel(logging.DEBUG)
