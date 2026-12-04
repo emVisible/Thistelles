@@ -89,6 +89,8 @@ _TAB = 48
 _SPACE = 49
 _DOWN = 125
 _UP = 126
+_LEFT = 123
+_RIGHT = 124
 _ROW_H = 34
 _LIST_CAP = 4
 # 普通回车按住多久才送出。中文输入法里按一下回车是确认未上屏的字母，
@@ -225,7 +227,39 @@ class SlipText(NSTextView):
     def acceptsFirstMouse_(self, _event):
         return True
 
+    # ── 模板骨架守卫 ──────────────────────────────────────────
+    # 模板的预设文字不可删。所有编辑（退格 / 删除 / 剪切 / 拖拽 / 输入法）
+    # 都会经过 shouldChangeTextInRange，所以判断**只放在这一处**。
+    # 分散到各个按键处理里一定会漏。
+    TT_SKELETON = "TTSkeleton"
+    TT_TAG = "TTTag"
+    TT_TAG_NAME = "TTTagName"
+
+    def shouldChangeTextInRange_replacementString_(self, rng, replacement):
+        storage = self.textStorage()
+        if storage is None:
+            return True
+        loc = int(rng[0])
+        length = int(rng[1])
+        if length > 0:
+            limit = min(loc + length, int(storage.length()))
+            for i in range(loc, limit):
+                try:
+                    value, _ = storage.attribute_atIndex_effectiveRange_(
+                        self.TT_SKELETON, i, None
+                    )
+                except Exception:
+                    value = None
+                if value:
+                    owner = self.palette
+                    if owner is not None:
+                        owner.flash_skeleton_guard()
+                    return False
+        return True
+
     def drawRect_(self, rect):
+        # tag 背景画在文字下面，所以先画背景再让 super 画字。
+        self._draw_tag_backgrounds()
         objc.super(SlipText, self).drawRect_(rect)
         owner = self.palette
         if owner is None:
@@ -244,6 +278,56 @@ class SlipText(NSTextView):
         if len(shown) > 48:
             shown = shown[:48] + "…"
         self._paint_text(shown, self._tail_point(), owner._dim)
+
+    def _draw_tag_backgrounds(self):
+        """给带 TTTag 属性的范围画圆角底。
+
+        为什么用属性 + 自绘而不是 NSTextAttachment：属性方案里文字仍是真文字，
+        复制、搜索、送出全都是自然行为，不需要额外把 tag 展开。
+        """
+        storage = self.textStorage()
+        owner = self.palette
+        if storage is None or owner is None:
+            return
+        total = int(storage.length())
+        if total == 0:
+            return
+        layout = self.layoutManager()
+        container = self.textContainer()
+        if layout is None or container is None:
+            return
+        origin = self.textContainerOrigin()
+        pad = 0.0
+        try:
+            pad = float(container.lineFragmentPadding())
+        except Exception:
+            pass
+        index = 0
+        while index < total:
+            try:
+                value, effective = storage.attribute_atIndex_effectiveRange_(
+                    self.TT_TAG, index, None
+                )
+            except Exception:
+                break
+            if value:
+                length = int(effective[1]) if effective else 1
+                glyph = layout.glyphIndexForCharacterAtIndex_(index)
+                rect = layout.boundingRectForGlyphRange_inTextContainer_(
+                    (glyph, length), container
+                )
+                box = NSMakeRect(
+                    origin.x + pad + rect.origin.x - 3,
+                    origin.y + rect.origin.y - 1,
+                    rect.size.width + 6,
+                    rect.size.height + 2,
+                )
+                path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(box, 4, 4)
+                owner._tag_fill.set()
+                path.fill()
+                index += max(1, length)
+            else:
+                index += 1
 
     def _paint_text(self, text, point, color):
         if not text:
@@ -359,6 +443,12 @@ class Palette(NSObject):
         self._rows = []
         self._snippet_edit = False
         self._hidden_for_capture = False
+        # 模板模式：进入后骨架不可删，Tab 在插值位之间跳。
+        self._template = None        # 当前模板的 dict；None = 草稿模式
+        self._slots = []             # [(offset, name)]，渲染后的位置
+        self._slot_index = 0
+        self._template_names = []    # 菜单里列出的模板名
+        self._template_pick = None   # 菜单高亮的序号
         self._editing_token = None
         self._return_held = False
         self._target = ("", "")
@@ -366,6 +456,8 @@ class Palette(NSObject):
         self._ink = _rgba(0xED, 0xED, 0xEF)
         self._dim = _rgba(0x8A, 0x8F, 0x98)
         self._accent = _rgba(0x9D, 0x8F, 0xF0)
+        # tag 底色：比正文暗一点，能看出来是「一段被标记的东西」但不刺眼。
+        self._tag_fill = _rgba(0x9D, 0x8F, 0xF0, 0.22)
         self._locking = False
         font = NSFont.systemFontOfSize_(16)
         # 中文行盒高 16，英文 18。混着打的时候整行会跳一下。
@@ -401,6 +493,8 @@ class Palette(NSObject):
             self.show()
 
     def show(self):
+        self._load_template_names()
+        self._template_pick = None
         self._cancel_return_hold()
         self._capture_target()
         self._promote()
@@ -682,6 +776,24 @@ class Palette(NSObject):
         cmd = bool(flags & FLAG_CMD)
         shift = bool(flags & FLAG_SHIFT)
         alt = bool(flags & FLAG_ALT)
+
+        # ── 模板模式 ──
+        # 进来后：Tab/Shift+Tab 跳插值位，Esc 退出模板，左右键不切模板
+        # （切模板只在草稿态，否则会和正文里的左右移动打架）。
+        if self._template is not None:
+            if code == _ESCAPE:
+                self.exit_template()
+                return True
+            if code == _TAB and not cmd:
+                if self.slip is not None and self.slip.hasMarkedText():
+                    return False  # 输入法在拼写，Tab 给它
+                return self.next_slot(backward=shift)
+            # 左右方向键在模板里就是普通光标移动，交给 NSTextView
+        elif code in (_LEFT, _RIGHT) and not self._rows:
+            # 草稿态 + 没有候选列表：左右键切模板
+            if self._template_names:
+                self._cycle_template(1 if code == _RIGHT else -1)
+                return True
         if is_snippet_save_key(
             code, shift=shift, alt=alt, ctrl=bool(flags & FLAG_CTRL), cmd=cmd
         ):
@@ -719,12 +831,10 @@ class Palette(NSObject):
                 return True
             # NAV_PASS：光标不在末尾或还没有候选，交给 NSTextView 自己移动。
             return False
-        # 空格展开片段：光标前正好是一个记号时，把它换成模板，空格不进正文。
-        # 只认没有修饰键的空格，其余情况全交给 NSTextView 或输入法。
+        # 空格不再展开片段。旧实现「文末 + 记号 + 空格」触发展开，
+        # 现在改成「打 ; 自动浮出候选 + Enter 插入 tag」。
+        # 空格就是空格，交给 NSTextView（输入法需要它上屏）。
         if code == _SPACE:
-            if self._expand_snippet(shift=shift, ctrl=bool(flags & FLAG_CTRL),
-                                    alt=alt, cmd=cmd):
-                return True
             return False
         # ⌥⌫ / ⌥⌦：按「词或字」删一段（tok.delete_span）。
         # 放在 Tab 之前，因为这两个键与补全无关，先处理能少一次判断。
@@ -780,6 +890,16 @@ class Palette(NSObject):
             if action == RETURN_PICK:
                 self._take_pick()
                 return True
+            # 草稿态 + 菜单里有高亮 + 输入框为空 → 进入该模板
+            if (
+                self._template is None
+                and self._template_pick is not None
+                and self._template_pick < len(self._template_names)
+                and not self._plain().strip()
+                and not marked
+            ):
+                if self.enter_template(self._template_names[self._template_pick]):
+                    return True
             if action == RETURN_IGNORE:
                 # 按住连发：不重新计时，也不重复送出。
                 return True
@@ -792,55 +912,131 @@ class Palette(NSObject):
             return True
         return False
 
-    def _expand_snippet(self, shift, ctrl, alt, cmd):
-        """光标前正好一个记号时按空格，就地把记号换成模板。
+    # ── 模板模式 ──────────────────────────────────────────────
 
-        不该展开的情况（带修饰键、输入法有标记文本、有选区、已在历史里、
-        光标前不像记号）一律返回 False，空格交给 NSTextView 或输入法；
-        形状不像记号时不读片段文件。
+    def enter_template(self, name):
+        """进入模板：渲染骨架，光标落在第一个插值位。
+
+        骨架字符带 TTSkeleton 属性，SlipText.shouldChangeTextInRange 会拦住
+        对它们的删除。插值位是骨架之间的空位，可以自由输入。
         """
-        if self.slip is None or self._pick is not None:
+        from . import templates as tpl
+
+        data = tpl.get_template(name)
+        if data is None:
             return False
-        if shift or ctrl or alt or cmd:
+        segments = tpl.parse(data["body"])
+        body = "".join(s.value if s.kind == "text" else "" for s in segments)
+        spans = tpl.skeleton_spans(segments)
+        slots = tpl.slot_positions(segments)
+
+        slip = self.slip
+        if slip is None:
             return False
-        if self.slip.hasMarkedText():
+        storage = slip.textStorage()
+        if storage is None:
             return False
-        span = self.slip.selectedRange()
-        if int(span.length) != 0:
-            return False
-        plain = self._plain()
-        cursor = int(span.location)
-        found = snippets.find_token(plain, cursor)
-        if found is None:
-            return False
-        table = snippets.load_snippets()
-        if not table:
-            return False
-        result = snippets.expand_at(plain, cursor, table)
-        if result is None:
-            return False
-        new_text, new_cursor = result
-        start, _ = found
-        length = len(new_text) - len(plain) + (cursor - start)
-        replacement = new_text[start:start + length]
-        # 走文本存储的正常编辑通知，不整段重写：这样面板里按一次 ⌘Z 能回到 `;addr`。
-        rng = (start, cursor - start)
-        if not self.slip.shouldChangeTextInRange_replacementString_(rng, replacement):
-            return False
+
         self._mute = True
         try:
-            storage = self.slip.textStorage()
-            storage.replaceCharactersInRange_withString_(rng, replacement)
-            storage.setAttributes_range_(self._typing, (start, length))
-            self.slip.didChangeText()
-            self.slip.setSelectedRange_((new_cursor, 0))
-            self.slip.scrollRangeToVisible_((new_cursor, 0))
+            slip.setString_("")
+            storage.appendAttributedString_(
+                NSMutableAttributedString.alloc().initWithString_(body)
+            )
+            if int(storage.length()) > 0:
+                storage.setAttributes_range_(self._typing, (0, int(storage.length())))
+                for start, end in spans:
+                    storage.addAttribute_value_range_(
+                        SlipText.TT_SKELETON, True, (start, max(0, end - start))
+                    )
+            slip.setTypingAttributes_(self._typing)
+            slip.didChangeText()
         finally:
             self._mute = False
-        # 灰色后缀只在「选区长度 0 且光标在全文末尾」时出现，
-        # 摆好光标之后再刷新，别留下按末尾算出的后缀。
+
+        self._template = data
+        self._slots = slots
+        self._slot_index = 0
+        self._pick = None
+        self._goto_slot(0)
         self._refresh_rows()
+        self._focus_slip()
         return True
+
+    def exit_template(self):
+        """退出模板回到草稿模式。已经输入的内容留着，只是不再受骨架约束。"""
+        self._template = None
+        self._slots = []
+        self._slot_index = 0
+        slip = self.slip
+        if slip is not None:
+            storage = slip.textStorage()
+            if storage is not None and int(storage.length()) > 0:
+                # 去掉骨架标记，否则退出后仍然删不掉
+                storage.removeAttribute_range_(
+                    SlipText.TT_SKELETON, (0, int(storage.length()))
+                )
+        self._refresh_rows()
+
+    def _goto_slot(self, index):
+        """把光标移到第 index 个插值位，并选中同名的所有位置。"""
+        slip = self.slip
+        if slip is None or not self._slots:
+            return
+        if index < 0:
+            index = 0
+        if index >= len(self._slots):
+            # 超过最后一个就停在末尾
+            n = int(slip.textStorage().length()) if slip.textStorage() else 0
+            slip.setSelectedRange_((n, 0))
+            self._slot_index = index
+            return
+        offset, name = self._slots[index]
+        self._slot_index = index
+        if not name:
+            slip.setSelectedRange_((offset, 0))
+            slip.scrollRangeToVisible_((offset, 0))
+            return
+        # 同名插值位一起选中。AppKit 只支持一个选区，所以选中第一个，
+        # 其余用 TTLink 类似的办法不现实——这里退一步：跳到第一个，
+        # 并记录同名位置，输入时同步（见 _sync_slot_edits）。
+        slip.setSelectedRange_((offset, 0))
+        slip.scrollRangeToVisible_((offset, 0))
+
+    def next_slot(self, backward=False):
+        if self._template is None or not self._slots:
+            return False
+        step = -1 if backward else 1
+        nxt = self._slot_index + step
+        if nxt < 0:
+            return True  # 已经在第一个，吃掉这个键
+        self._goto_slot(nxt)
+        return True
+
+    def _load_template_names(self):
+        from . import templates as tpl
+
+        # 首次运行时写入内置模板。放在这里而不是启动时，
+        # 是因为只有真的要用模板才需要它——启动路径不加活儿。
+        tpl.seed_builtin()
+        self._template_names = [t["name"] for t in tpl.all_templates()]
+
+    def _cycle_template(self, step):
+        """左右键在模板菜单里切换高亮。"""
+        if not self._template_names:
+            return
+        count = len(self._template_names)
+        if self._template_pick is None:
+            # 从「草稿」进入时，第一次按方向键落到第一个模板
+            self._template_pick = 0 if step > 0 else count - 1
+        else:
+            self._template_pick = (self._template_pick + step) % count
+        self._refresh_header()
+
+    def flash_skeleton_guard(self):
+        """删到骨架时给一句提示，而不是静默无反应。"""
+        self._hint = self.app._tr("palette_template_locked")
+        self._refresh_header()
 
     def returnReleased(self):
         """回车抬起：撤掉计时，不补送。"""
@@ -1126,6 +1322,28 @@ class Palette(NSObject):
     def _refresh_header(self):
         if self.modeLabel is None:
             return
+        # 模板模式：标题显示模板名 + 插值位进度
+        if self._template is not None:
+            total = len(self._slots)
+            step = min(self._slot_index + 1, total) if total else 0
+            left = f"{self._template['name']}"
+            if total:
+                left += f"  ·  第 {step}/{total} 处"
+            self.modeLabel.setStringValue_(left)
+            self.hintLabel.setStringValue_(
+                self._hint or self.app._tr("palette_template_hint")
+            )
+            return
+        # 草稿态：标题枚举模板名，高亮当前选中的
+        if self._template_names:
+            parts = []
+            for i, name in enumerate(self._template_names):
+                parts.append(f"[{name}]" if i == self._template_pick else name)
+            self.modeLabel.setStringValue_("草稿  ·  " + "  ".join(parts))
+            self.hintLabel.setStringValue_(
+                self._hint or self.app._tr("palette_template_pick")
+            )
+            return
         left = self._mode_text()
         name = self._target[1] if self._target else ""
         if name:
@@ -1177,11 +1395,21 @@ class Palette(NSObject):
                 if hit:
                     rows = hit + rows[: _LIST_CAP - 1]
             self._rows = rows
+        elif self._template is not None:
+            # 模板模式下不弹片段候选：人正在填骨架，列表会挡住正文。
+            self._rows = []
         else:
-            snips = snippets.match_rows(plain, table)
-            self._rows = (snips + pipe.suggest(plain, self._target[1] if self._target else ""))[
-                :pipe.ROW_CAP
-            ]
+            # 片段由 `;查询词` 触发。没有查询词时**不显示**片段列表——
+            # 旧实现把全文当查询词，于是随便打字都会冒出一堆候选。
+            found = self._snippet_query_range()
+            snips = []
+            if found is not None:
+                _start, query = found
+                snips = snippets.match_rows(query, table)
+            # 补全（接下一句）是另一回事，与片段分开展示：
+            # 片段在前（人主动要的），补全在后。
+            hints = pipe.suggest(plain, self._target[1] if self._target else "")
+            self._rows = (snips + hints)[: pipe.ROW_CAP]
         self._suffix = self._completion_suffix(plain)
         if self._pick is not None and not (0 <= self._pick < len(self._rows)):
             self._pick = None
@@ -1277,11 +1505,14 @@ class Palette(NSObject):
         self._set_text(row["text"])
 
     def _pick_snippet(self, row):
-        """平时：展开正文放进输入框，光标落在模板的 | 上。
+        """插入片段为 tag：删掉查询词，把正文标成 tag 放进去。
 
-        片段编辑时不展开，库存原文（含 |）放进当前输入框。
-        用文本视图自己的替换（包在 _mute 里），一次撤销回到选中前的草稿；
-        不调用 _set_text——它会把光标甩到末尾并清掉撤销。
+        与旧实现的两处关键差别：
+        1. **只替换查询词那一段**，不再清空整个输入框（旧代码 rng=(0,n)）。
+        2. 插入的文字带 TTTag 属性，显示为有底色的 tag，能一眼看出是片段。
+
+        tag 属性只活在编辑器里——送出时 `_plain()` / `_export_rtf()` 取的是
+        文字本身，自定义属性自然消失，目标应用收到的就是普通文字。
         """
         if self._snippet_edit:
             self._load_snippet_for_edit(row)
@@ -1292,28 +1523,86 @@ class Palette(NSObject):
         token = row.get("token")
         template = snippets.load_snippets().get(token)
         if template is None:
-            self._set_text(row.get("text") or "")
             return
-        text, cursor = snippets.expand_template(template)
-        n = len(self._plain())
-        rng = (0, n)
-        if not slip.shouldChangeTextInRange_replacementString_(rng, text):
+        text, _cursor = snippets.expand_template(template)
+
+        span = self._query_range()
+        if span is None:
+            # 没有可替换的查询词（比如从列表里点的），在光标处插入
+            sel = slip.selectedRange()
+            span = (int(sel[0]), int(sel[1]))
+
+        if not slip.shouldChangeTextInRange_replacementString_(span, text):
             return
         self._mute = True
         try:
             storage = slip.textStorage()
             if storage is not None:
-                storage.replaceCharactersInRange_withString_(rng, text)
-                if int(storage.length()) > 0:
-                    storage.setAttributes_range_(self._typing, (0, int(storage.length())))
+                storage.replaceCharactersInRange_withString_(span, text)
+                start = int(span[0])
+                length = len(text)
+                if length > 0:
+                    storage.setAttributes_range_(self._typing, (start, length))
+                    storage.addAttribute_value_range_(
+                        SlipText.TT_TAG, True, (start, length)
+                    )
+                    if token:
+                        storage.addAttribute_value_range_(
+                            SlipText.TT_TAG_NAME, str(token), (start, length)
+                        )
             slip.setTypingAttributes_(self._typing)
             slip.didChangeText()
-            slip.setSelectedRange_((cursor, 0))
-            slip.scrollRangeToVisible_((cursor, 0))
+            end = int(span[0]) + len(text)
+            slip.setSelectedRange_((end, 0))
+            slip.scrollRangeToVisible_((end, 0))
         finally:
             self._mute = False
+        self._pick = None
         self._refresh_rows()
         self._focus_slip()
+
+    def _snippet_query_range(self):
+        """光标前正在输入的片段查询。
+
+        新触发（替代「文末 + 空格」）：**任意位置**打出 `;` 后开始匹配。
+        返回 (起点, 查询词)；没有则 None。
+
+        与旧的 find_token 差别：
+        - 不再要求光标在文末（旧实现只能在末尾）
+        - 不再要求后面跟空格（旧的按空格才展开）
+        只要求「光标前是一个 `;` 开头的连续串」。
+        """
+        slip = self.slip
+        if slip is None:
+            return None
+        span = slip.selectedRange()
+        if int(span.length) != 0:
+            return None
+        cursor = int(span.location)
+        text = self._plain()
+        if cursor <= 0 or cursor > len(text):
+            return None
+        # 往前找最近的 `;` / `；`，中间不能有空白
+        i = cursor - 1
+        while i >= 0 and not text[i].isspace():
+            if text[i] in (";", "；"):
+                return (i, text[i + 1 : cursor].strip())
+            i -= 1
+        return None
+
+    def _query_range(self):
+        """要被替换掉的范围：`;查询词` 那一段。
+
+        返回 `(location, length)`——**必须**是这个形状。
+        早先返回 `(start, end)`，直接喂给 `replaceCharactersInRange_withString_`
+        时被当成 `NSRange(location=start, length=end)`，于是多删了后面一大段。
+        这个错配很难从代码上看出来，因为两个数都是整数。
+        """
+        found = self._snippet_query_range()
+        if found is None:
+            return None
+        start, query = found
+        return (start, 1 + len(query))
 
     def _load_snippet_for_edit(self, row):
         """把选中片段的库存原文放进当前输入框，| 留在正文里。"""

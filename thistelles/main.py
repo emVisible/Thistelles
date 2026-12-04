@@ -144,6 +144,13 @@ UI_STRINGS = {
         "quit": "退出",
         "settings_open": "设置",
         "snippets_open": "片段…",
+        "templates_open": "模板…",
+        "templates_title": "模板",
+        "templates_hint": "模板是骨架：在输入面板里用 ←→ 选、↩ 进入。正文里的 {名字} 和 | 是插值位，Tab 依次跳；其余文字在使用时不可删。",
+        "templates_invalid_name": "模板名不能为空。",
+        "templates_invalid_body": "正文不能为空。",
+        "templates_saved": "已保存。",
+        "templates_deleted": "已删除。",
         "snippets_title": "片段",
         "snippets_hint": "记号后面在面板里按空格就会换成正文；正文里的 | 是光标。保存后下一次按空格即生效，无需重启。",
         "snippets_token_label": "记号（只填 addr 会自动存成 ;addr）",
@@ -161,6 +168,9 @@ UI_STRINGS = {
         "palette": "输入",
         "palette_empty": "先在这里说完。",
         "palette_send": "↩ 送出 · ⇧↩ 换行",
+        "palette_template_pick": "←→ 选模板 · ↩ 进入 · 直接打字则是草稿",
+        "palette_template_hint": "Tab 跳到下一处 · Esc 退出模板",
+        "palette_template_locked": "模板内容不可删，按 Esc 退出模板",
         "palette_tab": "⇥ 补全 · ↩ 送出",
         "palette_fill": "↩ 填入",
         "palette_snippet_edit": "⌘S 把这段存成片段",
@@ -230,6 +240,13 @@ UI_STRINGS = {
         "quit": "Quit",
         "settings_open": "Settings",
         "snippets_open": "Snippets…",
+        "templates_open": "Templates…",
+        "templates_title": "Templates",
+        "templates_hint": "Templates are skeletons: in the panel press ←→ to pick, ↩ to enter. {name} and | in the body are slots — Tab jumps between them; the rest cannot be deleted while using it.",
+        "templates_invalid_name": "Template name cannot be empty.",
+        "templates_invalid_body": "Body cannot be empty.",
+        "templates_saved": "Saved.",
+        "templates_deleted": "Deleted.",
         "snippets_title": "Snippets",
         "snippets_hint": "Type a token in the panel and press Space to drop in the body; | in the body is the cursor. Saved snippets work on the next Space, no restart.",
         "snippets_token_label": "Token (bare addr is saved as ;addr)",
@@ -247,6 +264,9 @@ UI_STRINGS = {
         "palette": "Compose",
         "palette_empty": "Say it here first.",
         "palette_send": "↩ Send · ⇧↩ Line",
+        "palette_template_pick": "←→ pick template · ↩ enter · type to draft",
+        "palette_template_hint": "Tab next slot · Esc leaves template",
+        "palette_template_locked": "Template text is fixed. Press Esc to leave.",
         "palette_tab": "⇥ Complete · ↩ Send",
         "palette_fill": "↩ Use",
         "palette_snippet_edit": "⌘S Save this text",
@@ -330,8 +350,12 @@ class VoiceInputApp(rumps.App):
         self._settings_item = rumps.MenuItem(self._tr("settings_open"))
         self._settings_item.set_callback(lambda _: self.open_settings())
 
+        self._templates_panel = None
         self._snippets_item = rumps.MenuItem(self._tr("snippets_open"))
         self._snippets_item.set_callback(lambda _: self.open_snippets())
+
+        self._templates_item = rumps.MenuItem(self._tr("templates_open"))
+        self._templates_item.set_callback(lambda _: self.open_templates())
 
         self._profile_export_item = rumps.MenuItem(self._tr("profile_export"))
         self._profile_export_item.set_callback(self._on_profile_export)
@@ -345,6 +369,7 @@ class VoiceInputApp(rumps.App):
             self._history_menu,
             self._settings_item,
             self._snippets_item,
+            self._templates_item,
             None,
             self._profile_export_item,
             self._profile_import_item,
@@ -469,6 +494,22 @@ class VoiceInputApp(rumps.App):
         from . import settings_window
 
         settings_window.show_settings(self)
+
+    def open_templates(self):
+        """打开模板编辑窗口。
+
+        模板必须看全文（骨架 + 插值位跨多行），塞进输入面板太小，
+        所以用独立窗口——这点与片段不同，片段短，在面板里改就够。
+        """
+        try:
+            from . import templates_window
+
+            if self._templates_panel is None:
+                self._templates_panel = templates_window.show_templates(self)
+            else:
+                self._templates_panel.show()
+        except Exception:
+            logger.exception("templates: open failed")
 
     def open_snippets(self):
         # 片段就在当前这张输入面板里改，不再另开窗口。
