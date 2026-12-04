@@ -158,6 +158,38 @@ class SelectionOverlayTest(unittest.TestCase):
         ov, _ = self._overlay()
         ov.cancel()
         self.assertEqual(ov._windows, [])
+    def test_esc_cancels(self):
+        """按 Esc 必须能退出。曾经退不出——view 不是 firstResponder。"""
+        from AppKit import (
+            NSEvent,
+            NSEventTypeKeyDown,
+            NSMakePoint,
+        )
+
+        ov, got = self._overlay()
+        win, view = ov._windows[0], ov._views[0]
+        self.assertIs(win.firstResponder(), view, "view 必须是 firstResponder，否则收不到键盘")
+
+        ev = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            NSEventTypeKeyDown, NSMakePoint(0, 0), 0, 0,
+            win.windowNumber(), None, "\x1b", "\x1b", False, 53
+        )
+        self.assertTrue(view.performKeyEquivalent_(ev), "Esc 必须被处理")
+        self.assertEqual(ov._windows, [], "Esc 后遮罩应当关闭")
+        self.assertIsNone(got.get("rect"), "Esc 是取消，不该产生选区")
+
+    def test_screen_is_frozen(self):
+        """框选时底图要凝固。否则拖动时底下的视频还在动。
+
+        ScreenCaptureKit 同进程首次调用必然返回 None（管线冷启动），
+        所以 _freeze_screen 必须重试一次——这条锁住那个重试。
+        """
+        ov, _ = self._overlay()
+        self.assertIsNotNone(ov._frozen, "必须有冻结底图（内部已重试过）")
+        size = ov._frozen.size()
+        self.assertGreater(size.width, 100)
+        self.assertGreater(size.height, 100)
+
 
 
 @unittest.skipUnless(_have_appkit(), "需要 AppKit")
@@ -322,3 +354,5 @@ class CaptureSharpness(unittest.TestCase):
         self.assertEqual(capture._pixel_size(w, 1.0), (1000, 600))
         self.assertEqual(capture._pixel_size(w, 2.0), (2000, 1200))
         self.assertEqual(capture._pixel_size(w, 0.5), (500, 300))
+
+

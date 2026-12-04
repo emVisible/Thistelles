@@ -47,7 +47,19 @@ class SelectionOverlay:
         self._previous_policy = None
 
     def begin(self):
+        """开始框选。
+
+        两步，顺序不能换：
+
+        1. **先抓一张全屏图当底**——这样框选时看到的是凝固的那一瞬，
+           而不是活的桌面。少了这步，用户拖动时底下的视频/动画还在动，
+           既看不清边界，也让「我截的是这一帧」变得不成立。
+        2. 再把这张图铺满全屏当背景，上面盖半透明遮罩。
+
+        抓图失败时退回纯遮罩（仍可框选，只是背景是活的）。
+        """
         AppKit = _appkit()
+        self._frozen = self._freeze_screen()
 
         # 关键：必须先把应用激活。
         # 本应用是 accessory（菜单栏型），平时不 active。不激活的话，
@@ -82,11 +94,76 @@ class SelectionOverlay:
             view.setOverlay_(self)
             win.setContentView_(view)
             win.orderFrontRegardless()
+            # 必须让 view 成为第一响应者，否则 keyDown_ 收不到——
+            # 这就是「按 Esc 退不出去」的根因：遮罩看得见，但键盘事件
+            # 全被传给了原来的前台应用。
+            win.makeFirstResponder_(view)
             self._windows.append(win)
             self._views.append(view)
         # 让所有屏都重画一次，避免第一帧是黑的
         for view in self._views:
             view.setNeedsDisplay_(True)
+
+    def _freeze_screen(self):
+        """抓一张全屏截图作为冻结底图。失败返回 None。
+
+        **必须重试一次**：实测 ScreenCaptureKit 在同一进程里第一次调用必然
+        返回 None（管线冷启动），第二次才拿到图。这不是偶发失败，
+        是稳定行为——不重试就等于「画面永远不凝固」。
+        """
+        image = self._grab_once()
+        if image is not None:
+            return image
+        logger.debug("selection: 冻结第一次失败，重试")
+        return self._grab_once()
+
+    def _grab_once(self):
+        try:
+            from . import capture
+
+            content = capture._shareable_sync()
+            if content is None:
+                return None
+            import ScreenCaptureKit  # type: ignore
+
+            displays = list(content.displays())
+            if not displays:
+                return None
+            display = displays[0]
+            filter_ = ScreenCaptureKit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
+                display, []
+            )
+            cfg = ScreenCaptureKit.SCStreamConfiguration.alloc().init()
+            cfg.setWidth_(int(display.width()))
+            cfg.setHeight_(int(display.height()))
+            sem, wait = capture._wait(3.0)
+            lib = capture._dispatch()
+            box = {}
+
+            def on_image(image, error):
+                box["image"] = image
+                box["error"] = error
+                lib.dispatch_semaphore_signal(sem)
+
+            ScreenCaptureKit.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+                filter_, cfg, on_image
+            )
+            if not wait():
+                return None
+            image = box.get("image")
+            if image is None:
+                return None
+            from AppKit import NSImage
+            from Foundation import NSData
+
+            png = capture._png_bytes(image)
+            if png is None:
+                return None
+            data = NSData.dataWithBytes_length_(png, len(png))
+            return NSImage.alloc().initWithData_(data)
+        except Exception:
+            logger.debug("selection: 冻结底图失败", exc_info=True)
+            return None
 
     def _screen_origin(self):
         """全局坐标的原点。
@@ -167,6 +244,12 @@ class SelectionOverlay:
         return (left, top, right - left, bottom - top)
 
 
+def overlay_has_frozen(overlay) -> bool:
+    if overlay is None:
+        return False
+    return getattr(overlay, "_frozen", None) is not None
+
+
 def _make_view_class():
     AppKit = _appkit()
     ObjectiveC = __import__("objc")
@@ -188,10 +271,22 @@ def _make_view_class():
         def acceptsFirstResponder(self):
             return True
 
+        def becomeFirstResponder(self):
+            return True
+
+        def isOpaque(self):
+            # 有冻结底图时必须声明不透明，否则底图会被按 alpha 混合，画面发灰
+            return overlay_has_frozen(getattr(self, "_overlay", None))
+
         def drawRect_(self, rect):
             overlay = getattr(self, "_overlay", None)
             if overlay is None:
                 return
+            # 先把冻结的那一帧铺满：这就是「画面凝固」的效果。
+            frozen = getattr(overlay, "_frozen", None)
+            if frozen is not None:
+                frozen.drawInRect_(self.bounds())
+            # 再压一层暗色。框选区域会被挖出来，露出下面这帧原色。
             AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.0, 0.40).set()
             AppKit.NSBezierPath.fillRect_(self.bounds())
 
@@ -234,9 +329,22 @@ def _make_view_class():
             if overlay is not None:
                 overlay.mouse_up(self.window(), self, event)
 
+        def performKeyEquivalent_(self, event):
+            """Esc 取消。
+
+            两条路都铺：keyDown_ 在 view 是 firstResponder 时触发，
+            performKeyEquivalent_ 在窗口层面拦。实测只靠 keyDown_ 不够——
+            焦点偶尔还留在原应用上，Esc 会被那个应用吃掉。
+            """
+            if int(event.keyCode()) == 53:
+                overlay = getattr(self, "_overlay", None)
+                if overlay is not None:
+                    overlay.cancel()
+                return True
+            return False
+
         def keyDown_(self, event):
-            # Esc 取消
-            if event.keyCode() == 53:
+            if int(event.keyCode()) == 53:
                 overlay = getattr(self, "_overlay", None)
                 if overlay is not None:
                     overlay.cancel()

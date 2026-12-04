@@ -97,7 +97,100 @@ class PinnedImage:
         win.setContentView_(view)
         win.orderFrontRegardless()
         self.window = win
+        # 进场动效：边缘亮一下再淡回去，提示「图在这一块，已经就位了」。
+        self._glow_in()
         return True
+
+    def _glow_in(self):
+        """边缘发光：从亮到淡，0.9 秒。
+
+        为什么选边缘而不是整窗淡入：整窗淡入会让图「从无到有」，
+        而人刚框完那块地方，需要的是确认「就是这里」——
+        一圈亮边正好指认位置，也不遮住图本身。
+        """
+        win = self.window
+        if win is None:
+            return
+        try:
+            from AppKit import NSColor
+
+            win.setHasShadow_(True)
+            # 借窗口阴影做发光：临时把阴影加浓、着色
+            view = win.contentView()
+            if view is None:
+                return
+            view.setWantsLayer_(True)
+            layer = view.layer()
+            if layer is None:
+                return
+            layer.setBorderWidth_(2.0)
+            layer.setBorderColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.61, 0.56, 0.94, 0.95
+                ).CGColor()
+            )
+            layer.setCornerRadius_(2.0)
+            self._glow_layer = layer
+            # 用线程定时器淡出。不用 performSelector_withObject_afterDelay_：
+            # 那是 NSObject 的 selector 机制，本类是普通 Python 类，
+            # 调用后会因方法名不匹配而静默失败。
+            import threading
+
+            def _fade():
+                self._fade_glow()
+
+            timer = threading.Timer(0.55, _fade)
+            timer.daemon = True
+            timer.start()
+        except Exception:
+            logger.debug("pin: glow failed", exc_info=True)
+            self._glow_layer = None
+
+    def _fade_glow(self):
+        """在主线程把边框透明度收到 0。"""
+        layer = getattr(self, "_glow_layer", None)
+        if layer is None:
+            return
+        self._glow_layer = None
+        try:
+            from AppKit import NSColor
+
+            def apply():
+                try:
+                    layer.setBorderWidth_(0.0)
+                    layer.setBorderColor_(
+                        NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                            0.61, 0.56, 0.94, 0.0
+                        ).CGColor()
+                    )
+                except Exception:
+                    pass
+
+            # AppKit 的图层属性只能在主线程改
+            try:
+                from PyObjCTools import AppHelper
+
+                AppHelper.callAfter(apply)
+            except Exception:
+                apply()
+        except Exception:
+            logger.debug("pin: fade failed", exc_info=True)
+
+    def image_size(self):
+        """原图的像素尺寸，用来给缩放设上限（不超过原始像素，避免放大后糊）。"""
+        try:
+            from AppKit import NSImage
+
+            from Foundation import NSData
+
+            data = NSData.dataWithBytes_length_(self.png, len(self.png))
+            image = NSImage.alloc().initWithData_(data)
+            if image is None:
+                return None
+            size = image.size()
+            return (float(size.width), float(size.height))
+        except Exception:
+            return None
 
     def copy_to_clipboard(self) -> bool:
         """复制当前这张图。成功时窗口闪一下白边作反馈。"""
@@ -289,6 +382,12 @@ def _pin_view_class():
             self._drag_origin = None
 
         def scrollWheel_(self, event):
+            """滚轮缩放，**锁死宽高比**。
+
+            早先宽高各自乘 factor 再各自 max() 钳位：多次缩放后比例会漂，
+            一张方图能缩成长条。现在只算一个比例，宽高都由它推出来，
+            再按「不超出原始像素」封顶。
+            """
             if self._owner is None or self._owner.window is None:
                 return
             delta = event.scrollingDeltaY()
@@ -296,9 +395,22 @@ def _pin_view_class():
                 return
             win = self._owner.window
             f = win.frame()
+            ratio = f.size.width / f.size.height if f.size.height else 1.0
+
             factor = 1.05 if delta > 0 else 0.95
-            new_w = max(20.0, f.size.width * factor)
-            new_h = max(20.0, f.size.height * factor)
+            new_w = f.size.width * factor
+            # 按比例推高度，不用各自乘——这是修比例漂移的关键
+            new_h = new_w / ratio if ratio else f.size.height * factor
+
+            # 最小/最大都按宽度钳，再推回高度，保证钳位也不破坏比例
+            native = self._owner.image_size()
+            if native and native[0] > 0:
+                max_w = max(native[0], 40.0)
+            else:
+                max_w = 8000.0
+            new_w = max(40.0, min(new_w, max_w))
+            new_h = new_w / ratio if ratio else f.size.height
+
             new_x = f.origin.x - (new_w - f.size.width) / 2
             new_y = f.origin.y - (new_h - f.size.height) / 2
             win.setFrame_display_(((new_x, new_y), (new_w, new_h)), True)
