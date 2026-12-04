@@ -307,3 +307,78 @@ def _arrow_event(code, panel):
         False,
         code,
     )
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class CommandArrowAlwaysSwitches(unittest.TestCase):
+    """⌘←/⌘→ 任何时候都能切模板。
+
+    存在的理由：正文有字时普通左右键是挪光标（正确），但人刚从模板
+    Esc 出来想换一个时正文里有字，左右键不响应，看起来就像又坏了。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import templates as tpl
+
+        tpl.seed_builtin()
+
+    def _panel(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        return p
+
+    def test_cmd_arrow_switches_with_text_present(self):
+        p = self._panel()
+        p.slip.setString_("正文里有字")
+        st = p.slip.textStorage()
+        st.setAttributes_range_(p._typing, (0, int(st.length())))
+        p.slip.setSelectedRange_((3, 0))
+        self.assertFalse(p._board_is_blank())
+
+        before = p._template_pick
+        self.assertTrue(p.handleKey_(_cmd_arrow_event(124, p)))
+        self.assertNotEqual(p._template_pick, before, "⌘→ 必须能切模板")
+        self.assertEqual(p._plain(), "正文里有字", "切模板不该动正文")
+
+    def test_cmd_arrow_does_not_delete_text(self):
+        p = self._panel()
+        p.slip.setString_("不该被删")
+        st = p.slip.textStorage()
+        st.setAttributes_range_(p._typing, (0, int(st.length())))
+        p.handleKey_(_cmd_arrow_event(124, p))
+        p.handleKey_(_cmd_arrow_event(123, p))
+        self.assertEqual(p._plain(), "不该被删")
+
+
+def _cmd_arrow_event(code, panel):
+    from AppKit import NSEvent, NSEventTypeKeyDown, NSMakePoint
+    from AppKit import NSEventModifierFlagCommand
+
+    win = panel.window
+    return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+        NSEventTypeKeyDown,
+        NSMakePoint(0, 0),
+        NSEventModifierFlagCommand,
+        0,
+        win.windowNumber() if win is not None else 0,
+        None,
+        "\uf702",
+        "\uf702",
+        False,
+        code,
+    )

@@ -799,6 +799,15 @@ class Palette(NSObject):
             if self._template_names:
                 self._cycle_template(1 if code == _RIGHT else -1)
                 return True
+        elif code in (_LEFT, _RIGHT) and cmd and self._template_names:
+            # ⌘←/⌘→ 任何时候都能切模板。
+            #
+            # 为什么还需要这一条：正文有字时左右键是挪光标（正确行为），
+            # 但人刚从模板里 Esc 出来、想换一个模板时，正文里是有字的，
+            # 于是左右键不响应，看起来就像「又坏了」。加一个不受正文影响的入口，
+            # 两种诉求就都能满足。
+            self._cycle_template(1 if code == _RIGHT else -1)
+            return True
         if is_snippet_save_key(
             code, shift=shift, alt=alt, ctrl=bool(flags & FLAG_CTRL), cmd=cmd
         ):
