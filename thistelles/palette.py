@@ -1855,8 +1855,19 @@ class Palette(NSObject):
                     rows = hit + rows[: _LIST_CAP - 1]
             self._rows = rows
         elif self._template is not None:
-            # 模板模式下不弹片段候选：人正在填骨架，列表会挡住正文。
+            # 模板里也要能用片段——这是组合式系统的基本要求：
+            # 模板给结构，片段给内容，两者本来就该能嵌套。
+            #
+            # 早先这里直接置空，理由是「人正在填骨架，列表会挡住正文」。
+            # 那个判断错了：挡不挡是布局问题，不该用「关掉功能」来解决。
+            #
+            # 只取片段，不掺补全建议：补全基于整段历史句，在模板的
+            # 半成品正文里匹配出来的东西与眼前这个字段无关。
+            found = self._snippet_query_range()
             self._rows = []
+            if found is not None:
+                _start, query = found
+                self._rows = snippets.match_rows(query, table)[: pipe.ROW_CAP]
         else:
             # 片段由 `;查询词` 触发。没有查询词时**不显示**片段列表——
             # 旧实现把全文当查询词，于是随便打字都会冒出一堆候选。

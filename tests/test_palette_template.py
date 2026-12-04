@@ -577,3 +577,134 @@ class NamedSlotSync(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class SnippetsInsideTemplates(unittest.TestCase):
+    """模板里也能用片段——组合式系统的基本要求。
+
+    模板给结构，片段给内容，两者本来就该能嵌套。
+    早先模板模式下直接把候选列表置空，理由是「列表会挡正文」，
+    那是用「关掉功能」去解决一个布局问题。
+
+    这里最要紧的一条是**片段插进模板后必须可删**：它不是骨架。
+    如果它意外带上 TTSkeleton，用户就永远删不掉了。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import snippets, templates as tpl
+
+        tpl.save_template("测试", "地址：{addr}\n备注：|")
+        snippets.save_snippet(";bj", "北京市朝阳区")
+
+    def _in_template(self):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+
+        def cleanup():
+            try:
+                if p.slip is not None and p.slip.textStorage() is not None:
+                    p.slip.textStorage().setDelegate_(None)
+            except Exception:
+                pass
+            if p.is_open():
+                p.close()
+
+        self.addCleanup(cleanup)
+        p.enter_template("测试")
+        return p
+
+    def _type_into_first_slot(self, p, text):
+        p.slip.setSelectedRange_((p._slots[0][0], 0))
+        p.slip.insertText_(text)
+        p._refresh_rows()
+
+    def test_semicolon_in_template_shows_snippets(self):
+        """模板里打 ; 必须浮出片段候选。"""
+        p = self._in_template()
+        self._type_into_first_slot(p, ";")
+        tokens = [r.get("token") for r in p._rows if r.get("kind") == "snippet"]
+        self.assertTrue(tokens, "模板里打 ; 应该能看到片段")
+
+    def test_snippet_inserts_into_slot(self):
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        self.assertEqual(p._plain(), "地址：北京市朝阳区\n备注：")
+
+    def test_query_token_is_consumed(self):
+        """插入后 ;bj 必须被吃掉，不能留着。"""
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        self.assertNotIn(";bj", p._plain(), f"查询词没被替换：{p._plain()!r}")
+
+    def test_inserted_snippet_is_not_skeleton(self):
+        """片段是内容，不是骨架。带了 TTSkeleton 就永远删不掉了。"""
+        from thistelles.palette import SlipText
+
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        st = p.slip.textStorage()
+        start = p._plain().index("北京市")
+        v, _ = st.attribute_atIndex_effectiveRange_(SlipText.TT_SKELETON, start, None)
+        self.assertFalse(v, "片段文字不该带骨架标记")
+
+    def test_inserted_snippet_can_be_deleted(self):
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        start = p._plain().index("北京市")
+        allowed = p.slip.shouldChangeTextInRange_replacementString_((start, 5), "")
+        self.assertTrue(allowed, "片段必须能删")
+
+    def test_snippet_keeps_tag(self):
+        """在模板里插入，也该有 tag 底色。"""
+        from thistelles.palette import SlipText
+
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        st = p.slip.textStorage()
+        start = p._plain().index("北京市")
+        v, _ = st.attribute_atIndex_effectiveRange_(SlipText.TT_TAG, start, None)
+        self.assertTrue(v, "模板里的片段也该是 tag")
+
+    def test_skeleton_still_undeletable_after_snippet(self):
+        """插了片段之后，骨架仍然删不掉。"""
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        self.assertFalse(
+            p.slip.shouldChangeTextInRange_replacementString_((0, 3), "")
+        )
+
+    def test_tab_still_jumps_after_snippet(self):
+        p = self._in_template()
+        self._type_into_first_slot(p, ";bj")
+        p._pick = 0
+        p._take_pick()
+        self.assertEqual(p._slot_index, 0)
+        p.next_slot()
+        self.assertEqual(p._slot_index, 1)
