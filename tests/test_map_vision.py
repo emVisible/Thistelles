@@ -115,5 +115,51 @@ class Modes(unittest.TestCase):
         self.assertEqual(languages_for(None), ["zh-Hans", "en-US"])
 
 
+class IconNoise(unittest.TestCase):
+    """OCR 质量的两个真问题，都来自实测一张深色主题窗口（89 块，40% 低置信）。
+
+    结论：**参数救不了低对比度小字**，能做的是「别把明显的图标误读当成正文」。
+    """
+
+    def test_icon_prefix_stripped(self):
+        from thistelles.map.vision import strip_icon_edges
+
+        # Vision 把列表前的图标读成 ⑦ / 口 / 回
+        self.assertEqual(strip_icon_edges("⑦已编辑 4个文件"), "已编辑 4个文件")
+        self.assertEqual(strip_icon_edges("回 已运行 2条命令"), "已运行 2条命令")
+
+    def test_ambiguous_chars_kept_when_they_are_words(self):
+        """`口` `日` `回` 是合法汉字。宽松版会把这些词切坏——实测过。"""
+        from thistelles.map.vision import strip_icon_edges
+
+        self.assertEqual(strip_icon_edges("回答"), "回答")
+        self.assertEqual(strip_icon_edges("日期怎么办"), "日期怎么办")
+
+    def test_pure_symbols_are_noise(self):
+        from thistelles.map.vision import is_noise
+
+        for s in ("×", "＋", "〈〉", ""):
+            self.assertTrue(is_noise(s, 0.3), f"{s!r} 该判噪声")
+
+    def test_short_high_confidence_content_is_kept(self):
+        from thistelles.map.vision import is_noise
+
+        # Q币 / 21h 是真内容，不能因为短就丢
+        self.assertFalse(is_noise("Q币", 0.3))
+        self.assertFalse(is_noise("21h", 1.0))
+
+    def test_real_chinese_sentence_kept_at_low_confidence(self):
+        """低置信不等于噪声：`eslint 和tsc 都没有报错` 置信 0.30 但完全正确。"""
+        from thistelles.map.vision import is_noise
+
+        self.assertFalse(is_noise("eslint 和tsc 都没有报错", 0.3))
+
+    def test_language_order_is_chinese_first(self):
+        """英文在前会把中文整段丢掉（实测 89 块 → 41 块，且几乎全是乱码）。"""
+        from thistelles.map.vision import languages_for
+
+        self.assertEqual(languages_for(None)[0], "zh-Hans")
+
+
 if __name__ == "__main__":
     unittest.main()

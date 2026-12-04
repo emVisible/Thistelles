@@ -25,12 +25,35 @@ from typing import Any, Sequence
 # 0.015 是在 900px 高的截图上约 13px，实测能把 Warp 的 120 块压到 33 行。
 ROW_TOLERANCE = 0.015
 
-# 低于这个置信度的文本块直接丢。实测 fast 档大量 0.5 置信的噪声
-# （"15P_ IPIKM16Pm.W)S*2"），留着只会污染行。
-MIN_CONFIDENCE = 0.4
+# 置信度不能单独当质量信号。实测一张 2560x1349 的窗口：
+#   1.0 有 28 块、0.5 有 25 块、0.3 有 36 块（占 40%）
+# 0.3 那一档里既有真噪声（"×"、"+"、"$ 32"、"目>o"），
+# 也有真内容（"eslint 和tsc 都没有报错"、"已运行 5条命令"）。
+# 所以默认阈值放到 0.3，靠下面的「噪声规则」而不是阈值来筛。
+MIN_CONFIDENCE = 0.3
 
 ZH = "zh-Hans"
 EN = "en-US"
+
+
+def languages_for(text_hint: str | None = None) -> list[str]:
+    """选识别语种。
+
+    实测「仅英文」比「中英」快得多（135 ms vs 329 ms），所以当调用方
+    明确知道是英文界面时，少给一种语言是实打实的收益。
+
+    但**顺序很重要**：`["en-US", "zh-Hans"]`（英文在前）在东亞界面上会
+    把中文整段丢掉，只剩乱码。实测同一张图从 89 块降到 41 块且几乎全是噪声。
+    所以中文必须在前。
+    """
+    if text_hint == "en":
+        return [EN]
+    return [ZH, EN]
+
+
+def level_for(mode: str) -> str:
+    """把外部档位映射到 Vision 的识别级别。"""
+    return "fast" if mode == "fast" else "accurate"
 
 
 @dataclass(frozen=True)
@@ -78,28 +101,88 @@ class VisionResult:
         return len(self.rows)
 
 
-def languages_for(text_hint: str | None = None) -> list[str]:
-    """选识别语种。
+# 图标被误读成的字符。
+#
+# 危险之处：`口`「日」「回」本身就是合法汉字（口头 / 日期 / 回答）。
+# 我第一版按「首尾字符命中就剪」写，结果 `回答` 被剪成 `答`、
+# `日期怎么办` 被剪成 `期怎么办`——把真内容切坏了。
+#
+# 所以规则收紧成：**只有当这些字符与后面的正文之间隔着空白时才剪**
+# （图标和正文之间通常有间距，汉字之间没有）。纯符号集的则无条件剪。
+ICON_SYMBOLS = "×＋<>〈〉•·⑦○＄$|｜＜＞●◎◇◆□■△▲※→←↑↓"
+# 这些既是图标也可能是汉字：只在「后面跟空白」或「全部就这一个字」时剪
+AMBIGUOUS_ICONS = "口〇日目回"
+ICON_ONLY_MAX_LEN = 2
 
-    实测「仅英文」比「中英」快得多（135 ms vs 329 ms），所以当调用方
-    明确知道是英文界面时，少给一种语言是实打实的收益。
+
+def _is_symbol(ch: str) -> bool:
+    return ch in ICON_SYMBOLS
+
+
+def _is_ambiguous_icon(ch: str) -> bool:
+    return ch in AMBIGUOUS_ICONS
+
+
+def strip_icon_edges(text: str) -> str:
+    """去掉首尾被误读成文字的图标字符。
+
+    两条不同的规则：
+
+    - 纯符号（`×` `+` `〈` `⑦`）：直接剪，它们不可能是正文。
+    - 歧义字符（`口` `日` `回` `目` `〇`）：**只在它后面（或前面）紧跟空白时**
+      才剪。图标与正文之间有间距，「回答」「日期」这种成词的没有。
+      实测这条差别很关键：宽松版会把 `回答` 剪成 `答`。
     """
-    if text_hint == "en":
-        return [EN]
-    return [ZH, EN]
+    result = text
+    # 首部
+    while result:
+        ch = result[0]
+        if _is_symbol(ch):
+            result = result[1:]
+            continue
+        if _is_ambiguous_icon(ch) and len(result) > 1 and result[1].isspace():
+            result = result[1:]
+            continue
+        break
+    # 尾部
+    while result:
+        ch = result[-1]
+        if _is_symbol(ch):
+            result = result[:-1]
+            continue
+        if _is_ambiguous_icon(ch) and len(result) > 1 and result[-2].isspace():
+            result = result[:-1]
+            continue
+        break
+    return result.strip()
 
 
-def level_for(mode: str) -> str:
-    """把外部档位映射到 Vision 的识别级别。"""
-    return "fast" if mode == "fast" else "accurate"
+def is_noise(text: str, confidence: float) -> bool:
+    """这块文字是不是噪声。
 
+    三条规则，都来自实测（一张 2560x1349 窗口的 89 块：
+    1.0 有 28、0.5 有 25、0.3 有 36）。
 
-def _require_vision() -> Any:
-    try:
-        import Vision  # type: ignore
-    except ImportError as exc:  # 非 macOS 或没装 pyobjc
-        raise RuntimeError("Vision 不可用：需要 macOS + pyobjc-framework-Vision") from exc
-    return Vision
+    置信度不能单独当信号——0.3 那一档里既有真噪声（`×`、`$ 32`、`目>o`），
+    也有真内容（`eslint 和tsc 都没有报错`）。所以用「形状」补充判断。
+    """
+    body = strip_icon_edges(text)
+    if not body:
+        return True
+    alnum = sum(1 for ch in body if ch.isalnum())
+    if alnum == 0:
+        return True
+    if confidence < 0.5:
+        # 极短且**含非字母数字**才算噪声。`Q币` 只有 2 字但全是有效字符，
+        # 是正常内容；`$ 32` 同理要去掉。
+        if len(body) <= ICON_ONLY_MAX_LEN and alnum < len(body):
+            return True
+        if alnum / len(body) < 0.4:
+            return True
+        # 夹着纯符号的中英混排（`目>o`）：符号占了一半以上多半是图标误读。
+        if len(body) <= 4 and (len(body) - alnum) / len(body) >= 0.5:
+            return True
+    return False
 
 
 def blocks_from_observations(observations: Sequence[Any], min_confidence: float = MIN_CONFIDENCE) -> list[TextBlock]:
@@ -116,7 +199,12 @@ def blocks_from_observations(observations: Sequence[Any], min_confidence: float 
         conf = float(best.confidence())
         if conf < min_confidence:
             continue
-        text = str(best.string()).strip()
+        raw = str(best.string()).strip()
+        if not raw:
+            continue
+        if is_noise(raw, conf):
+            continue
+        text = strip_icon_edges(raw)
         if not text:
             continue
         box = obs.boundingBox()
@@ -152,6 +240,14 @@ def group_rows(blocks: Sequence[TextBlock], tolerance: float = ROW_TOLERANCE) ->
     for row in rows:
         row.blocks.sort(key=lambda b: b.x)
     return rows
+
+
+def _require_vision() -> Any:
+    try:
+        import Vision  # type: ignore
+    except ImportError as exc:  # 非 macOS 或没装 pyobjc
+        raise RuntimeError("Vision 不可用：需要 macOS + pyobjc-framework-Vision") from exc
+    return Vision
 
 
 def ocr(
