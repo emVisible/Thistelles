@@ -220,9 +220,80 @@ class QueryRange(unittest.TestCase):
         self.assertEqual(ec.query_range("；bj", 3), (0, "bj"))
 
 
+class SkillTrigger(unittest.TestCase):
+    """`#查询词`：与 `;` 共用触发扫描，但一个串里只认离光标最近的那个。"""
+
+    TABLE = [
+        {
+            "name": "diagnosing-bugs",
+            "keywords": ["根因", "debug"],
+            "description": "硬 bug 的诊断循环",
+            "path": "/abs/skills/diagnosing-bugs/SKILL.md",
+        },
+        {
+            "name": "bettergit",
+            "keywords": ["提交拆分"],
+            "description": "git 实践",
+            "path": "/abs/skills/bettergit/SKILL.md",
+        },
+    ]
+
+    def _registry(self):
+        return ec.build_default_registry(
+            lookup=lambda: {";ad": "地址"},
+            skill_lookup=lambda: self.TABLE,
+        )
+
+    def test_hash_starts_skill_query(self):
+        self.assertEqual(ec.trigger_range("#根", 2, ec.SKILL_TRIGGERS), (0, "根"))
+
+    def test_semicolon_does_not_start_skill_query(self):
+        self.assertIsNone(ec.trigger_range(";根", 2, ec.SKILL_TRIGGERS))
+
+    def test_nearest_trigger_decides(self):
+        """`;ad#根`：`#` 更近，片段让位。"""
+        self.assertIsNone(ec.trigger_range(";ad#根", 5, ec.SNIPPET_TRIGGERS))
+        self.assertEqual(ec.trigger_range(";ad#根", 5, ec.SKILL_TRIGGERS), (3, "根"))
+        self.assertEqual(ec.trigger_range("#根;ad", 5, ec.SNIPPET_TRIGGERS), (2, "ad"))
+        self.assertIsNone(ec.trigger_range("#根;ad", 5, ec.SKILL_TRIGGERS))
+
+    def test_skill_unavailable_in_template(self):
+        when = cap.When(in_template=True, plain="#根", cursor=2)
+        self.assertNotIn("skill", _names(when))
+
+    def test_skill_unavailable_without_hash(self):
+        when = cap.When(plain="普通文字", cursor=4)
+        self.assertNotIn("skill", _names(when))
+
+    def test_skill_rows_listed(self):
+        reg = self._registry()
+        rows = reg.collect_rows(cap.When(plain="#", cursor=1))
+        names = [r["name"] for r in rows if r.get("kind") == "skill"]
+        self.assertEqual(names, ["bettergit", "diagnosing-bugs"])
+
+    def test_skill_row_text_is_path(self):
+        reg = self._registry()
+        rows = reg.collect_rows(cap.When(plain="#根", cursor=2))
+        skill = [r for r in rows if r.get("kind") == "skill"][0]
+        self.assertEqual(skill["path"], "/abs/skills/diagnosing-bugs/SKILL.md")
+        self.assertEqual(skill["text"], skill["path"])
+
+    def test_nearest_trigger_hides_other_kind(self):
+        """`;ad#根`：最近触发符是 `#`，列表里就只有技能行。"""
+        reg = self._registry()
+        rows = reg.collect_rows(cap.When(plain=";ad#根", cursor=5))
+        self.assertTrue(rows)
+        self.assertEqual({r["kind"] for r in rows}, {"skill"})
+
+    def test_snippet_order_before_skill(self):
+        """两个能力都可用时，片段先列——人主动打 `;` 的意图更明确。"""
+        orders = {c.name: c.order for c in self._registry().items()}
+        self.assertLess(orders["snippet"], orders["skill"])
+        self.assertLess(orders["skill"], orders["pick"])
+
+
 class Observability(unittest.TestCase):
     """能直接问「现在有什么可用」——这是旧结构给不出的能力。"""
-
     def test_describe_lists_active(self):
         reg = ec.build_default_registry()
         info = cap.describe(cap.When(in_template=True, plain="x"), reg)

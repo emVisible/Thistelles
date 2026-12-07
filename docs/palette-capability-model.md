@@ -85,6 +85,7 @@ def handle(self, key, when):
 | 10 | `template` | 模板里 Tab 跳插值位、Esc 退出 |
 | 15 | `template_pick` | ←→ 切模板 |
 | 20 | `snippet` | `;查询词` 的候选与插入 |
+| 25 | `skill` | `#查询词` 的候选与插入技能路径 |
 | 30 | `pick` | ↑↓ 在候选间移动 |
 | 35 | `word_delete` | ⌥⌫ 按词删一段 |
 | 40 | `completion` | 灰色后缀、Tab 接受 |

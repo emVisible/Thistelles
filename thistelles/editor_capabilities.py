@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 模板 | Tab 跳插值位、Esc 退出 | 在某个模板里 |
 | 片段 | `;查询词` 的候选与插入 | 永远（含模板内） |
+| 技能 | `#查询词` 的候选与插入路径 | 不在模板里 |
 | 补全 | 灰色后缀、Tab 接受 | 不在模板里（模板里是半成品正文，猜不准） |
 | 候选导航 | ↑↓ 在候选间移动 | 有候选行 |
 | 发送 | 回车送出 | 永远 |
@@ -56,6 +57,13 @@ ACT_DELETE_SPAN = "delete_span"
 ACT_ENTER_TEMPLATE = "enter_template"
 ACT_CLOSE_PREVIEW = "close_preview"
 ACT_CLOSE = "close"
+
+
+# 触发符：`;` 出片段，`#` 出技能。两者共用一套「光标前连续串」扫描，
+# 但各管各的——一个串里只认离光标最近的那一个。
+SNIPPET_TRIGGERS = (";", "；")
+SKILL_TRIGGERS = ("#", "＃")
+_ALL_TRIGGERS = SNIPPET_TRIGGERS + SKILL_TRIGGERS
 
 
 class PreviewCapability(cap.Capability):
@@ -140,6 +148,44 @@ class SnippetCapability(cap.Capability):
         _start, query = found
         table = self._lookup() if self._lookup else snippets.load_snippets()
         return snippets.match_rows(query, table)
+
+
+class SkillTagCapability(cap.Capability):
+    """技能：`#查询词` 触发候选，Enter 插入该技能 SKILL.md 的绝对路径。
+
+    与片段共用同一套触发扫描（`trigger_range`），但**数据源不同**：片段读
+    sqlite，技能读挂载目录 + 索引文件。两者都打在同一个候选列表里，
+    由 `kind` 区分。
+
+    为什么不在模板里：模板插的是「给人看的半成品正文」，而技能路径是
+    给 agent 的指令，混进模板正文会被当成正文送出。
+
+    `order` 放在片段之后、候选导航之前：片段是人主动要的更明确的操作，
+    两者同时可用时先列片段行。
+    """
+
+    name = "skill"
+    order = 25
+
+    def __init__(self, lookup=None):
+        # lookup: 可注入的技能表读取函数，便于测试
+        self._lookup = lookup
+
+    def available(self, when: cap.When) -> bool:
+        if when.in_template or when.snippet_edit:
+            return False
+        found = trigger_range(when.plain, when.cursor, SKILL_TRIGGERS)
+        return found is not None
+
+    def rows(self, when):
+        from . import skills_index
+
+        found = trigger_range(when.plain, when.cursor, SKILL_TRIGGERS)
+        if found is None:
+            return []
+        _start, query = found
+        table = self._lookup() if self._lookup else skills_index.load_skills()
+        return skills_index.match_rows(query, table)
 
 
 class CompletionCapability(cap.Capability):
@@ -354,11 +400,14 @@ class SaveSnippetCapability(cap.Capability):
 # ── 辅助 ────────────────────────────────────────────────────────
 
 
-def query_range(plain: str, cursor: int):
-    """光标前正在输入的片段查询：(起点, 查询词)；没有则 None。
+def trigger_range(plain: str, cursor: int, markers: tuple[str, ...]):
+    """光标前正在输入的触发串：(触发符位置, 查询词)；不归这几个触发符则 None。
 
-    与旧实现同一规则，但作为纯函数放在这里，好测：
-    往前找最近的 `;`，中间不能有空白。
+    规则与旧的片段触发一致——往前找最近的触发符，中间不能有空白。
+    **最近的触发符说了算**：`;ad#根` 里 `#` 更靠近光标，就只有技能候选，
+    片段不该同时弹出来。
+
+    返回的是最近触发符的**位置**（要替换的就是从这个位置到光标）。
     """
     if not plain:
         return None
@@ -370,13 +419,24 @@ def query_range(plain: str, cursor: int):
         return None
     i = cursor - 1
     while i >= 0 and not plain[i].isspace():
-        if plain[i] in (";", "；"):
+        if plain[i] in _ALL_TRIGGERS:
+            if plain[i] not in markers:
+                return None
             return (i, plain[i + 1 : cursor].strip())
         i -= 1
     return None
 
 
-def build_default_registry(lookup=None, preview_open=None) -> cap.Registry:
+def query_range(plain: str, cursor: int):
+    """光标前正在输入的片段查询：(起点, 查询词)；没有则 None。
+
+    与旧实现同一规则，但作为纯函数放在这里，好测：
+    往前找最近的 `;`，中间不能有空白。若 `#` 更靠近光标，片段让位。
+    """
+    return trigger_range(plain, cursor, SNIPPET_TRIGGERS)
+
+
+def build_default_registry(lookup=None, preview_open=None, skill_lookup=None) -> cap.Registry:
     """面板默认的能力组合。顺序由各能力的 order 决定。"""
     return cap.Registry(
         [
@@ -384,6 +444,7 @@ def build_default_registry(lookup=None, preview_open=None) -> cap.Registry:
             TemplateCapability(),
             TemplatePickCapability(),
             SnippetCapability(lookup),
+            SkillTagCapability(skill_lookup),
             PickCapability(),
             CompletionCapability(),
             WordDeleteCapability(),
