@@ -118,6 +118,15 @@ class Capability:
         """往候选列表贡献行。默认不贡献。"""
         return []
 
+    def note(self, when: When) -> str:
+        """候选被截断时想告诉人的一句话。默认没有。
+
+        为什么不做成「列表末尾多一条说明行」：列表高度是固定的
+        （`_LIST_CAP * _ROW_H`），第 5 行起根本不画，说明行照样看不见。
+        提示走标题栏那一行，那里永远可见。
+        """
+        return ""
+
 
 # ── 键位描述 ────────────────────────────────────────────────────
 
@@ -222,6 +231,24 @@ class Registry:
             if not capability.available(when):
                 continue
             out.extend(capability.rows(when))
+        return out
+
+    def collect_notes(self, when: When) -> list[str]:
+        """所有可用能力想说的提示，按优先级。
+
+        与 `collect_rows` 分开：行是「能选的东西」，提示是「关于这些行的
+        一句话」。混进 rows 会让导航按 ↓ 走到一条不可选的行上。
+        """
+        out: list[str] = []
+        for capability in self._items:
+            if not capability.available(when):
+                continue
+            try:
+                text = capability.note(when)
+            except Exception:
+                continue
+            if text:
+                out.append(text)
         return out
 
 

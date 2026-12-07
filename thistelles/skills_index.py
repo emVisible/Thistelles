@@ -215,16 +215,35 @@ def _row(skill: dict) -> dict:
 
 def match_rows(query: str, skills: list[dict], limit: int = ROW_CAP) -> list[dict]:
     """按查询词筛技能：空查询列全部，否则关键词或名字子串命中（中英都认）。"""
+    rows, _more = match_rows_with_more(query, skills, limit)
+    return rows
+
+
+def match_rows_with_more(
+    query: str, skills: list[dict], limit: int = ROW_CAP
+) -> tuple[list[dict], int]:
+    """同 `match_rows`，另外返回**被截掉几条**。
+
+    为什么要把这个数带出来：面板只留四行，`#` 空查询会把 14 个技能截成 7 个。
+    不告诉人「还有 7 个」，人会以为总共就这么多，也就不会想到继续打字缩小。
+
+    不用「提高 limit」来解决——面板高度是固定的，多出来的行会盖住正文。
+    """
     ordered = sorted(skills or [], key=lambda skill: skill["name"])
     needle = (query or "").strip().casefold()
     if not needle:
-        return [_row(skill) for skill in ordered[:limit]]
-    rows = []
-    for skill in ordered:
-        hay = [skill["name"].casefold()]
-        hay.extend(word.casefold() for word in skill["keywords"])
-        if any(needle in part for part in hay):
-            rows.append(_row(skill))
-            if len(rows) >= limit:
-                break
-    return rows
+        matched = ordered
+    else:
+        matched = [
+            skill
+            for skill in ordered
+            if any(
+                needle in part
+                for part in [skill["name"].casefold()]
+                + [word.casefold() for word in skill["keywords"]]
+            )
+        ]
+    return (
+        [_row(skill) for skill in matched[:limit]],
+        max(0, len(matched) - limit),
+    )

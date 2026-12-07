@@ -187,6 +187,26 @@ class SkillTagCapability(cap.Capability):
         table = self._lookup() if self._lookup else skills_index.load_skills()
         return skills_index.match_rows(query, table)
 
+    def note(self, when):
+        """空查询截断时提示还剩几个。
+
+        只有空查询会截断：一打字就是筛，筛出来的通常不足 limit。
+        也只在真截断时说——一句话提示，别让它常驻。
+        """
+        from . import skills_index
+
+        found = trigger_range(when.plain, when.cursor, SKILL_TRIGGERS)
+        if found is None:
+            return ""
+        _start, query = found
+        if (query or "").strip():
+            return ""
+        table = self._lookup() if self._lookup else skills_index.load_skills()
+        _rows, more = skills_index.match_rows_with_more(query, table)
+        if more <= 0:
+            return ""
+        return f"还有 {more} 个技能，继续输入缩小范围"
+
 
 class CompletionCapability(cap.Capability):
     """补全：灰色后缀 + Tab 接受。
