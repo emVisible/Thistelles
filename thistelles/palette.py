@@ -936,6 +936,17 @@ class Palette(NSObject):
             return False
 
         action = result
+        # 下面三个是**字符串**动作，不是 (动作, 参数) 元组。
+        # 早先把它们写在 isinstance(result, tuple) 分支里，
+        # 于是永远进不去——上下键整个失效。
+        if action == ec.ACT_NAV_ENTER:
+            self._nav_enter()
+            return True
+        if action == ec.ACT_NAV_EXIT:
+            self._nav_exit()
+            return True
+        if action == ec.ACT_NAV_STAY:
+            return True
         if action == ec.ACT_CLOSE_PREVIEW:
             self.close_tag_preview()
             return True
@@ -984,6 +995,18 @@ class Palette(NSObject):
             return False
         self._set_text(plain[: len(plain) - span])
         return True
+
+    def _nav_enter(self):
+        """↓ 进入候选选择：高亮落到第一条。"""
+        if not self._rows:
+            return
+        self._pick = 0
+        self._refresh_rows()
+
+    def _nav_exit(self):
+        """↑ 从第一条退出选择，回到输入框。"""
+        self._pick = None
+        self._refresh_rows()
 
     def _accept_next_unit(self):
         """Tab 接一个词/字（连按逐个接，像逐字敲出来）。"""

@@ -304,15 +304,25 @@ class ArrowSwitchesTemplates(unittest.TestCase):
         p.handleKey_(_arrow_event(124, p))
         self.assertEqual(p._template_pick, before)
 
-    def test_arrow_does_not_switch_when_row_picked(self):
-        """已经用上下键选中某一行时，左右键不该切模板（会踩掉那个选择）。"""
+    def test_arrow_switches_even_when_row_picked(self):
+        """选中某一行时，左右键**仍然要**能切模板。
+
+        这条断言以前是反的（「有选中行就不该切」），那个假设是错的，
+        而且直接造成了「左右选择模板无效」：
+
+        空面板本来就有补全历史，按一下 ↓ 进了候选之后 pick 不再为 None，
+        从此左右键再也切不动模板。而人在往下翻候选的同时想换个模板，
+        是完全正常的操作。
+
+        横向切换与纵向选择是两回事。切模板不碰 pick，所以也不会踩掉选择。
+        """
         p = self._panel()
         p._refresh_rows()
         p._pick = 0
-        self.assertFalse(p._board_is_blank())
         before = p._template_pick
         p.handleKey_(_arrow_event(124, p))
-        self.assertEqual(p._template_pick, before)
+        self.assertNotEqual(p._template_pick, before, "有选中行时也要能切模板")
+        self.assertEqual(p._pick, 0, "切模板不该踩掉候选选择")
 
 
 def _arrow_event(code, panel):

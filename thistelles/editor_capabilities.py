@@ -44,6 +44,9 @@ ACT_PREV_SLOT = "prev_slot"
 ACT_EXIT_TEMPLATE = "exit_template"
 ACT_TAKE_PICK = "take_pick"
 ACT_NAV = "nav"
+ACT_NAV_ENTER = "nav_enter"
+ACT_NAV_EXIT = "nav_exit"
+ACT_NAV_STAY = "nav_stay"
 ACT_SEND = "send"
 ACT_NEWLINE = "newline"
 ACT_ACCEPT_SUFFIX = "accept_suffix"
@@ -201,6 +204,14 @@ class CompletionCapability(cap.Capability):
 class PickCapability(cap.Capability):
     """候选导航：↑↓ 选择，Tab/Enter 接受。
 
+    三条行为必须都在，少一条上下键就不能用：
+
+    - **↓ 进入**：还没进选择（pick 为 None）时，光标在正文末尾且有候选，
+      下键把高亮落到第一条。这条是入口——少了它 pick 永远是 None，
+      后面两条也就永远不触发。旧实现里它叫 NAV_ENTER。
+    - **不环绕**：已在最后一条时再按 ↓ 停住，不要跳回第一条。
+    - **↑ 退出**：在第 0 条按 ↑ 回到输入框。
+
     只在**有候选行**时可用。它比补全优先，所以 Tab 先给候选。
     """
 
@@ -213,10 +224,24 @@ class PickCapability(cap.Capability):
     def handle(self, key, when):
         if key.is_(KEY_TAB, cmd=False) and when.pick is not None:
             return ACT_TAKE_PICK
-        if key.is_(KEY_UP) and when.pick is not None:
-            return (ACT_NAV, -1)
-        if key.is_(KEY_DOWN) and when.pick is not None:
+
+        if key.is_(KEY_DOWN):
+            if when.pick is None:
+                # 入口：光标必须在正文末尾，否则下键是在正文里移动
+                if when.cursor >= len(when.plain):
+                    return ACT_NAV_ENTER
+                return PASS
+            if when.pick >= len(when.rows) - 1:
+                return ACT_NAV_STAY     # 最后一条停住，不环绕
             return (ACT_NAV, 1)
+
+        if key.is_(KEY_UP):
+            if when.pick is None:
+                return PASS             # 没进选择时上键归正文
+            if when.pick <= 0:
+                return ACT_NAV_EXIT     # 第 0 条再上 → 退出选择
+            return (ACT_NAV, -1)
+
         return PASS
 
 
@@ -234,21 +259,28 @@ class TemplatePickCapability(cap.Capability):
     order = 15
 
     def available(self, when: cap.When) -> bool:
+        """左右键归不归我。
+
+        **不看 pick 是否有值。** 早先写了「有选中行就让出方向键」，
+        结果是连锁失效：空面板本来就有补全历史（rows 非空），
+        按一下 ↓ 进入候选后 pick 不再为 None，左右键从此再也切不动模板。
+
+        正确的判据是「**横向的意图**」：左右是切模板（横向），
+        上下是在列表里走（纵向），两者本来就不冲突，不需要互相让。
+        """
         if when.in_template:
             return False
-        if not when.template_names:
-            return False
-        # 有候选行且已经高亮某一行时，方向键归候选
-        if when.pick is not None:
-            return False
-        return when.board_blank or True   # ⌘←/⌘→ 任何时候都能用
+        return bool(when.template_names)
 
     def handle(self, key, when):
-        if key.code in (KEY_LEFT, KEY_RIGHT):
-            if key.cmd:
-                return (ACT_NAV if False else "cycle_template", 1 if key.code == KEY_RIGHT else -1)
-            if key.bare and when.board_blank:
-                return ("cycle_template", 1 if key.code == KEY_RIGHT else -1)
+        if key.code not in (KEY_LEFT, KEY_RIGHT):
+            return PASS
+        step = 1 if key.code == KEY_RIGHT else -1
+        if key.cmd:
+            return ("cycle_template", step)   # ⌘←/⌘→ 任何时候都能用
+        if key.bare and when.board_blank:
+            # 普通左右键只在面板为空时接管；有正文时是挪光标
+            return ("cycle_template", step)
         return PASS
 
 

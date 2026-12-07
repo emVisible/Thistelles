@@ -238,3 +238,250 @@ class Observability(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArrowNavWiredIntoPanel(unittest.TestCase):
+    """↑↓ 必须真的能选候选——测到面板状态，不只测能力返回什么。
+
+    **这是上一轮的盲区。** 能力层测试只断言「返回 ACT_NAV_ENTER」，
+    而面板把这三个动作误放进了 tuple 分支（它们是字符串），
+    于是永远执行不到。能力测试全绿，上下键整个失效。
+
+    教训：测到返回值不够，要测到「按键之后面板长什么样」。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        import tempfile
+
+        from thistelles import paths
+
+        self._tmp = tempfile.mkdtemp()
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import snippets
+
+        for i in range(3):
+            snippets.save_snippet(f";s{i}", f"片段{i}")
+
+    def _panel_with_rows(self):
+        from thistelles import config
+        from thistelles.palette import Palette
+
+        class _Host:
+            _slip_open = False
+
+            def config_get(self, key, default=None):
+                return config.DEFAULTS.get(key, default)
+
+            def apply_config(self, *a, **k):
+                pass
+
+            def suspend_global_hotkeys(self):
+                pass
+
+            def resume_global_hotkeys(self):
+                pass
+
+            def version_string(self):
+                return "test"
+
+            def _tr(self, key):
+                return str(key)
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        p.slip.insertText_(";s")
+        p._refresh_rows()
+        return p
+
+    def _key(self, p, code):
+        from AppKit import NSEvent, NSEventTypeKeyDown, NSMakePoint
+
+        win = p.window
+        return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            NSEventTypeKeyDown, NSMakePoint(0, 0), 0, 0,
+            win.windowNumber() if win is not None else 0,
+            None, "\x00", "\x00", False, code,
+        )
+
+    def test_down_enters_pick(self):
+        """↓ 从无选中进入第一条。这条是入口——它坏了后面全失效。"""
+        p = self._panel_with_rows()
+        self.assertGreater(len(p._rows), 0, "测试前提：要有候选")
+        self.assertIsNone(p._pick)
+        self.assertTrue(p.handleKey_(self._key(p, 125)))
+        self.assertEqual(p._pick, 0, "↓ 必须能进入候选选择")
+
+    def test_down_advances(self):
+        p = self._panel_with_rows()
+        p.handleKey_(self._key(p, 125))
+        p.handleKey_(self._key(p, 125))
+        self.assertEqual(p._pick, 1)
+
+    def test_down_stops_at_last(self):
+        """到最后一条停住，不环绕。"""
+        p = self._panel_with_rows()
+        for _ in range(len(p._rows) + 5):
+            p.handleKey_(self._key(p, 125))
+        self.assertEqual(p._pick, len(p._rows) - 1)
+
+    def test_up_goes_back(self):
+        p = self._panel_with_rows()
+        p.handleKey_(self._key(p, 125))
+        p.handleKey_(self._key(p, 125))
+        p.handleKey_(self._key(p, 126))
+        self.assertEqual(p._pick, 0)
+
+    def test_up_from_first_exits(self):
+        """第 0 条再按 ↑ 回到输入框。"""
+        p = self._panel_with_rows()
+        p.handleKey_(self._key(p, 125))
+        self.assertEqual(p._pick, 0)
+        p.handleKey_(self._key(p, 126))
+        self.assertIsNone(p._pick, "第 0 条按 ↑ 应退出选择")
+
+    def test_up_without_pick_passes_through(self):
+        """没进选择时 ↑ 归正文，面板不该吃掉。"""
+        p = self._panel_with_rows()
+        self.assertFalse(p.handleKey_(self._key(p, 126)))
+
+
+class ArrowKeysDoNotBlockEachOther(unittest.TestCase):
+    """横向切模板与纵向选候选必须能同时用。
+
+    **这是「左右选择模板无效」的真正原因**，而且是我修 ↑↓ 时反而放大的：
+    空面板本来就有补全历史（rows 非空），按一下 ↓ 进入候选后 pick 不再为
+    None，而当时的判据写着「有选中行就让出方向键」，于是左右键从此再也
+    切不动模板。
+
+    纵向与横向是两回事，不该互相排斥。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        import tempfile
+
+        from thistelles import paths
+
+        self._tmp = tempfile.mkdtemp()
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import paths as _paths
+        from thistelles import snippets, templates as tpl
+
+        tpl.seed_builtin()
+        for i in range(3):
+            snippets.save_snippet(f";s{i}", f"片段{i}")
+
+        # 造几条历史，让空面板也有补全候选。
+        # 这条 bug 的前提就是「空面板也有 rows」——不造的话测不出来。
+        import json
+
+        ledger = _paths.ledger_file()
+        Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+        Path(ledger).write_text(
+            json.dumps(
+                [{"text": f"历史建议{i}", "app": "", "count": 3, "ts": 1700000000 + i}
+                 for i in range(3)],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        from thistelles import pipe
+
+        if hasattr(pipe, "_CACHE"):
+            pipe._CACHE.clear()
+
+    def _panel(self):
+        from thistelles import config
+        from thistelles.palette import Palette
+
+        class _Host:
+            _slip_open = False
+
+            def config_get(self, key, default=None):
+                return config.DEFAULTS.get(key, default)
+
+            def apply_config(self, *a, **k):
+                pass
+
+            def suspend_global_hotkeys(self):
+                pass
+
+            def resume_global_hotkeys(self):
+                pass
+
+            def version_string(self):
+                return "test"
+
+            def _tr(self, key):
+                return str(key)
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        return p
+
+    def _key(self, p, code):
+        from AppKit import NSEvent, NSEventTypeKeyDown, NSMakePoint
+
+        win = p.window
+        return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            NSEventTypeKeyDown, NSMakePoint(0, 0), 0, 0,
+            win.windowNumber() if win is not None else 0,
+            None, "\x00", "\x00", False, code,
+        )
+
+    def test_arrows_work_after_entering_pick(self):
+        """进了候选选择之后，左右键仍然要能切模板。"""
+        p = self._panel()
+        self.assertGreater(len(p._rows), 0, "空面板应有补全历史")
+        p.handleKey_(self._key(p, 125))          # ↓ 进候选
+        self.assertIsNotNone(p._pick, "前提：已进入候选")
+
+        before = p._template_pick
+        self.assertTrue(p.handleKey_(self._key(p, 124)), "此时 → 必须仍被面板吃掉")
+        self.assertNotEqual(p._template_pick, before, "模板高亮必须动")
+
+    def test_pick_survives_template_switch(self):
+        """切模板不该把候选选择弄丢。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 125))
+        pick_before = p._pick
+        p.handleKey_(self._key(p, 124))
+        self.assertEqual(p._pick, pick_before, "切模板不该影响候选选择")
+
+    def test_vertical_nav_still_works_after_horizontal(self):
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))          # 先横切
+        p.handleKey_(self._key(p, 125))          # 再纵向进入
+        self.assertEqual(p._pick, 0)
+        p.handleKey_(self._key(p, 125))
+        self.assertEqual(p._pick, 1, "纵向仍能继续")
+
+    def test_horizontal_passes_through_when_text_present(self):
+        """有正文时左右键归光标，面板不能抢。"""
+        p = self._panel()
+        p._set_text("写了点东西")
+        self.assertFalse(p.handleKey_(self._key(p, 124)))
+
+    def test_board_blank_ignores_pick(self):
+        """board_blank 只回答「正文空不空」，不因选择状态变假。"""
+        from thistelles import capabilities as cap
+
+        self.assertTrue(cap.When(plain="", pick=0).board_blank)
+        self.assertFalse(cap.When(plain="有字", pick=None).board_blank)
