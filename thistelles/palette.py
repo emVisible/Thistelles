@@ -551,7 +551,8 @@ class Palette(NSObject):
         from . import editor_capabilities as _ec
 
         self._capabilities = _ec.build_default_registry(
-            preview_open=lambda: self._tag_preview is not None
+            preview_open=lambda: self._tag_preview is not None,
+            tr=self.app._tr,
         )
         self._target = ("", "")
         self._target_pid = 0

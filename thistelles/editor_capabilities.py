@@ -167,9 +167,11 @@ class SkillTagCapability(cap.Capability):
     name = "skill"
     order = 25
 
-    def __init__(self, lookup=None):
+    def __init__(self, lookup=None, tr=None):
         # lookup: 可注入的技能表读取函数，便于测试
+        # tr: 可注入的翻译函数，默认直出 key（测试与无界面场景够用）
         self._lookup = lookup
+        self._tr = tr or (lambda key: key)
 
     def available(self, when: cap.When) -> bool:
         if when.in_template or when.snippet_edit:
@@ -205,7 +207,9 @@ class SkillTagCapability(cap.Capability):
         _rows, more = skills_index.match_rows_with_more(query, table)
         if more <= 0:
             return ""
-        return f"还有 {more} 个技能，继续输入缩小范围"
+        # 文案走翻译层：面板是中英双语的，硬编码中文在英文界面里会漏出来。
+        # 参数用 `{}` + .format，与 main.py 里 notify_export_done 的写法一致。
+        return self._tr("palette_skill_more").format(more)
 
 
 class CompletionCapability(cap.Capability):
@@ -520,7 +524,7 @@ class ClosePanelCapability(cap.Capability):
 
 
 def build_default_registry(
-    lookup=None, preview_open=None, skill_lookup=None
+    lookup=None, preview_open=None, skill_lookup=None, tr=None
 ) -> cap.Registry:
     """面板默认的能力组合。顺序由各能力的 order 决定。"""
     return cap.Registry(
@@ -529,7 +533,7 @@ def build_default_registry(
             TemplateCapability(),
             TemplatePickCapability(),
             SnippetCapability(lookup),
-            SkillTagCapability(skill_lookup),
+            SkillTagCapability(skill_lookup, tr),
             PickCapability(),
             CompletionCapability(),
             WordDeleteCapability(),

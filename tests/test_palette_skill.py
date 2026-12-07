@@ -19,6 +19,23 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+def _ui_strings(locale="zh-CN"):
+    """从 main.py 静态取出 UI_STRINGS，不 import 它。
+
+    `main.py` 顶层 import rumps / pyperclip，测试环境里没有。test_wiring.py
+    用的是同一套 AST 做法——这样测到的是**真实文案表**，不是测试里另抄一份。
+    """
+    import ast
+
+    tree = ast.parse((ROOT / "thistelles" / "main.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "UI_STRINGS":
+                    return ast.literal_eval(node.value)[locale]
+    raise AssertionError("main.py 里没找到 UI_STRINGS")
+
+
 def _have_appkit() -> bool:
     try:
         import AppKit  # noqa: F401
@@ -29,6 +46,8 @@ def _have_appkit() -> bool:
 
 class _Host:
     _slip_open = False
+    # 界面语言。默认中文——提示文案的断言要断言到真的中文串。
+    locale = "zh-CN"
 
     def config_get(self, key, default=None):
         from thistelles import config
@@ -47,7 +66,7 @@ class _Host:
         return "test"
 
     def _tr(self, key):
-        return str(key)
+        return _ui_strings(self.locale).get(key, key)
 
     def commit_palette(self, *a, **k):
         pass
@@ -210,6 +229,28 @@ class SkillTruncationNote(unittest.TestCase):
         p = self._panel("#", 1)
         self.assertEqual(len([r for r in p._rows if r.get("kind") == "skill"]), 7)
         self.assertIn("还有 7 个", self._hint(p))
+
+    def test_note_is_translated_not_hardcoded(self):
+        """提示必须走 _tr：英文界面下不能冒出中文。
+
+        这里把 _Host 的 locale 切到 en-US，断言的也是 main.py 里那份
+        英文文案——硬编码中文时这条会红。
+        """
+        host = _Host()
+        host.locale = "en-US"
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(host)
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        p.slip.setString_("#")
+        st = p.slip.textStorage()
+        st.setAttributes_range_(p._typing, (0, 1))
+        p.slip.setSelectedRange_((1, 0))
+        p._refresh_rows()
+        hint = self._hint(p)
+        self.assertIn("7 more skills", hint)
+        self.assertNotIn("还有", hint, f"英文界面漏出了中文：{hint!r}")
 
     def test_typing_hides_note(self):
         """一打字就是筛，通常不足 7 条，提示该消失。"""
