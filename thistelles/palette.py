@@ -950,6 +950,13 @@ class Palette(NSObject):
         if action == ec.ACT_CLOSE_PREVIEW:
             self.close_tag_preview()
             return True
+        if action == ec.ACT_ENTER_TEMPLATE:
+            # 进入当前高亮的模板。索引越界就当没这回事，
+            # 交回给调用方（回车继续走送出）。
+            pick = self._template_pick
+            if pick is not None and 0 <= pick < len(self._template_names):
+                return self.enter_template(self._template_names[pick])
+            return False
         if action == ec.ACT_EXIT_TEMPLATE:
             self.exit_template()
             return True

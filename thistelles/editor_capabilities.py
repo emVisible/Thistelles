@@ -309,6 +309,46 @@ class WordDeleteCapability(cap.Capability):
         return ACT_DELETE_SPAN
 
 
+class EnterTemplateCapability(cap.Capability):
+    """回车进入已高亮的模板。
+
+    为什么要单独一个能力、而且 order 要小于 send：
+
+    面板为空时按回车，人想要的通常是「进入我选的这个模板」，不是
+    「送出一段空气」。send 永远可用、优先级又低，如果不等它先让，
+    这个键就永远到不了这里。
+
+    条件是三条同时成立：
+    - 不在模板里（在模板里回车是送出）
+    - 有高亮的模板（←→ 选过）
+    - 正文没有实字（有字时回车是送出）
+
+    早先这条逻辑整段丢在重构里：ACT_ENTER_TEMPLATE 常量定义了却
+    没有任何能力返回它，于是「选中模板按回车没反应」。
+    """
+
+    name = "enter_template"
+    order = 45
+
+    def available(self, when: cap.When) -> bool:
+        if when.in_template:
+            return False
+        if when.template_pick is None:
+            return False
+        if when.pick is not None:
+            return False          # 有候选行时回车归候选
+        return bool(when.template_names) and when.board_blank
+
+    def handle(self, key, when):
+        if key.code not in (KEY_RETURN, KEY_RETURN_KEYPAD):
+            return PASS
+        if key.shift or key.cmd:
+            return PASS           # ⇧↩ 换行、⌘↩ 立刻送出
+        if key.marked:
+            return PASS           # 输入法确认未上屏字母
+        return ACT_ENTER_TEMPLATE
+
+
 class SendCapability(cap.Capability):
     """送出：回车 / ⌘回车。永远可用。"""
 
@@ -387,6 +427,7 @@ def build_default_registry(lookup=None, preview_open=None) -> cap.Registry:
             PickCapability(),
             CompletionCapability(),
             WordDeleteCapability(),
+            EnterTemplateCapability(),
             SendCapability(),
             SaveSnippetCapability(),
         ]

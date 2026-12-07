@@ -485,3 +485,125 @@ class ArrowKeysDoNotBlockEachOther(unittest.TestCase):
 
         self.assertTrue(cap.When(plain="", pick=0).board_blank)
         self.assertFalse(cap.When(plain="有字", pick=None).board_blank)
+
+
+class EnterEntersTemplate(unittest.TestCase):
+    """选中模板后按回车必须能进去。
+
+    **这是重构丢掉的一条**：ACT_ENTER_TEMPLATE 常量定义了，
+    却没有任何能力返回它，于是「选中模板按回车没反应」。
+
+    能力表里有个死常量是最糟的状态——它看起来像实现了，
+    grep 也能搜到，所以很容易以为功能在。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        import tempfile
+
+        from thistelles import paths
+
+        self._tmp = tempfile.mkdtemp()
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import templates as tpl
+
+        tpl.seed_builtin()
+
+    def _panel(self):
+        from thistelles import config
+        from thistelles.palette import Palette
+
+        class _Host:
+            _slip_open = False
+
+            def config_get(self, key, default=None):
+                return config.DEFAULTS.get(key, default)
+
+            def apply_config(self, *a, **k):
+                pass
+
+            def suspend_global_hotkeys(self):
+                pass
+
+            def resume_global_hotkeys(self):
+                pass
+
+            def version_string(self):
+                return "test"
+
+            def _tr(self, key):
+                return str(key)
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        return p
+
+    def _key(self, p, code, shift=False, cmd=False):
+        from AppKit import (
+            NSEvent,
+            NSEventModifierFlagCommand,
+            NSEventModifierFlagShift,
+            NSEventTypeKeyDown,
+            NSMakePoint,
+        )
+
+        flags = 0
+        if shift:
+            flags |= NSEventModifierFlagShift
+        if cmd:
+            flags |= NSEventModifierFlagCommand
+        win = p.window
+        return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            NSEventTypeKeyDown, NSMakePoint(0, 0), flags, 0,
+            win.windowNumber() if win is not None else 0,
+            None, "\x00", "\x00", False, code,
+        )
+
+    def test_enter_enters_highlighted_template(self):
+        p = self._panel()
+        self.assertIsNone(p._template)
+        p.handleKey_(self._key(p, 124))          # → 选第一个
+        self.assertEqual(p._template_pick, 0)
+        self.assertTrue(p.handleKey_(self._key(p, 36)), "Enter 必须被面板吃掉")
+        self.assertIsNotNone(p._template, "必须进入模板")
+        self.assertEqual(p._template["name"], p._template_names[0])
+
+    def test_enter_without_highlight_does_not_enter(self):
+        """没选模板时回车不该进模板（那是送出）。"""
+        p = self._panel()
+        self.assertIsNone(p._template_pick)
+        p.handleKey_(self._key(p, 36))
+        self.assertIsNone(p._template)
+
+    def test_enter_does_not_enter_when_text_present(self):
+        """有正文时回车是送出，不是进模板。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        self.assertEqual(p._template_pick, 0)
+        p._set_text("写了点东西")
+        p.handleKey_(self._key(p, 36))
+        self.assertIsNone(p._template, "有正文时不该进模板")
+
+    def test_shift_enter_does_not_enter_template(self):
+        """⇧↩ 仍是换行。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        self.assertFalse(p.handleKey_(self._key(p, 36, shift=True)))
+        self.assertIsNone(p._template)
+
+    def test_enter_inside_template_is_not_enter_template(self):
+        """已经在模板里时，回车不该再进一次。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        p.handleKey_(self._key(p, 36))
+        first = p._template["name"]
+        p.handleKey_(self._key(p, 36))
+        self.assertEqual(p._template["name"], first)
