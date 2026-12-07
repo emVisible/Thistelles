@@ -2,6 +2,22 @@ Changelog
 
 ## [Unreleased]
 
+### Added（面板里 `#` 选技能，插入路径）
+
+面板里打 `#根因` 浮出候选，↑↓ 选、↩ 把该技能 `SKILL.md` 的**绝对路径**
+写进正文，后面留一个空格；人接着说自己的话，agent 收到的就是带路径的一段。
+
+- 与片段的 `;查询词` **共用触发扫描**，但数据源不同：片段读 sqlite，
+  技能读 `~/.agents/skills/*/SKILL.md` 的 frontmatter 与 Axis 生成的
+  `skill-keywords.json`。同一技能两边都有时**以挂载目录为准**（那是在用的版本）
+- 一个串里只认**离光标最近**的触发符：`;ad#根` 只出技能，`#根;ad` 只出片段
+- 索引里的 `path` 要求**绝对路径**——Thistelles 可能在任意工作目录运行，
+  相对路径插进去没有意义，这类行直接跳过
+- 读不到挂载目录或索引文件时**静默不给候选**：新机器、没装 Axis 都属正常状态
+- 插入的路径**不打 tag 底色**：tag 表示「这段是片段展开的」，路径是普通文字
+- 候选行按 `技能名  一句话说明` 渲染；片段行仍在技能行之前
+- `.axis/tag-hits.log` 式的命中记录不在 Thistelles 做，归 Axis
+
 ### Added（Map 的 MCP server 与配套 skill）
 
 - `thistelles-map` 命令：MCP server，JSON-RPC 2.0 over stdio。三个工具：
