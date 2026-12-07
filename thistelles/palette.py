@@ -160,6 +160,26 @@ def _begin_anim(duration, completion=None):
 def _row_title(row: dict, ink, dim, accent, width):
     kind = row.get("kind")
     room = max(18, int((width - 36) / 13))
+    if kind == "skill":
+        name = row.get("name") or ""
+        body = (row.get("description") or "").replace("\n", " ")
+        body_room = max(8, room - len(name))
+        if len(body) > body_room:
+            body = body[:body_room] + "…"
+        full = name + "  " + body
+        text = NSMutableAttributedString.alloc().initWithString_(full)
+        text.setAttributes_range_(
+            {"NSFont": NSFont.systemFontOfSize_(13), "NSColor": dim},
+            (0, len(full)),
+        )
+        text.setAttributes_range_(
+            {
+                "NSFont": NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5),
+                "NSColor": accent,
+            },
+            (0, len(name)),
+        )
+        return text
     if kind == "snippet":
         mark = "片段 "
         label = (row.get("token") or "").lstrip(";")
@@ -1997,7 +2017,55 @@ class Palette(NSObject):
         if row.get("kind") == "snippet":
             self._pick_snippet(row)
             return
+        if row.get("kind") == "skill":
+            self._pick_skill(row)
+            return
         self._set_text(row["text"])
+
+    def _pick_skill(self, row):
+        """把 `#查询词` 换成该技能的 SKILL.md 绝对路径，后面留一个空格。
+
+        与片段的关键差别：**不打 tag 底色**。tag 表示「这段是片段展开的」，
+        技能插入的是一条普通路径，人还要在它前后接着写自己的话。
+
+        为什么要留空格：路径后面直接接着打字会贴着路径，视觉上分不清边界，
+        而且送出时 agent 侧解析路径也会把后一个字吞进去。
+        """
+        slip = self.slip
+        if slip is None:
+            return
+        path = row.get("path") or ""
+        if not path:
+            return
+        text = path + " "
+
+        span = self._skill_range()
+        if span is None:
+            # 没有可替换的查询词（比如从列表里点的），在光标处插入
+            sel = slip.selectedRange()
+            span = (int(sel[0]), int(sel[1]))
+
+        if not slip.shouldChangeTextInRange_replacementString_(span, text):
+            return
+        self._mute = True
+        try:
+            storage = slip.textStorage()
+            if storage is not None:
+                storage.replaceCharactersInRange_withString_(span, text)
+                start = int(span[0])
+                length = len(text)
+                if length > 0:
+                    storage.setAttributes_range_(self._typing, (start, length))
+            slip.setTypingAttributes_(self._typing)
+            slip.didChangeText()
+            end = int(span[0]) + len(text)
+            slip.setSelectedRange_((end, 0))
+            slip.scrollRangeToVisible_((end, 0))
+        finally:
+            self._mute = False
+        self._pick = None
+        self._refresh_rows()
+        self._focus_slip()
 
     def _pick_snippet(self, row):
         """插入片段为 tag：删掉查询词，把正文标成 tag 放进去。
@@ -2056,48 +2124,61 @@ class Palette(NSObject):
         self._refresh_rows()
         self._focus_slip()
 
-    def _snippet_query_range(self):
-        """光标前正在输入的片段查询。
+    def _trigger_span(self, markers):
+        """光标前的触发串要替换的范围 `(location, length)`；没有则 None。
 
-        新触发（替代「文末 + 空格」）：**任意位置**打出 `;` 后开始匹配。
-        返回 (起点, 查询词)；没有则 None。
+        **必须**是这个形状：`replaceCharactersInRange_withString_` 要的是
+        NSRange(location, length)。早先返回 `(start, end)`，直接喂进去时被
+        当成「从 start 删 end 个」，把后面一大段正文一起吃了。两个都是整数，
+        代码上看不出错。
 
-        与旧的 find_token 差别：
-        - 不再要求光标在文末（旧实现只能在末尾）
-        - 不再要求后面跟空格（旧的按空格才展开）
-        只要求「光标前是一个 `;` 开头的连续串」。
+        触发规则在 `editor_capabilities.trigger_range` 里，与候选行用的是
+        同一份，所以「列出来的」和「被替换的」永远是同一段。
         """
+        from . import editor_capabilities as ec
+
         slip = self.slip
         if slip is None:
             return None
         span = slip.selectedRange()
         if int(span.length) != 0:
             return None
-        cursor = int(span.location)
         text = self._plain()
-        if cursor <= 0 or cursor > len(text):
-            return None
-        # 往前找最近的 `;` / `；`，中间不能有空白
-        i = cursor - 1
-        while i >= 0 and not text[i].isspace():
-            if text[i] in (";", "；"):
-                return (i, text[i + 1 : cursor].strip())
-            i -= 1
-        return None
-
-    def _query_range(self):
-        """要被替换掉的范围：`;查询词` 那一段。
-
-        返回 `(location, length)`——**必须**是这个形状。
-        早先返回 `(start, end)`，直接喂给 `replaceCharactersInRange_withString_`
-        时被当成 `NSRange(location=start, length=end)`，于是多删了后面一大段。
-        这个错配很难从代码上看出来，因为两个数都是整数。
-        """
-        found = self._snippet_query_range()
+        found = ec.trigger_range(text, int(span.location), markers)
         if found is None:
             return None
         start, query = found
         return (start, 1 + len(query))
+
+    def _snippet_query_range(self):
+        """光标前正在输入的片段查询：(起点, 查询词)；没有则 None。
+
+        **任意位置**打出 `;` 后开始匹配，不要求光标在文末，也不要求后面
+        跟空格——只要求「光标前是一个 `;` 开头的连续串」。
+
+        `#` 更靠近光标时这里返回 None：一个串里只认最近的那个触发符。
+        """
+        from . import editor_capabilities as ec
+
+        slip = self.slip
+        if slip is None:
+            return None
+        span = slip.selectedRange()
+        if int(span.length) != 0:
+            return None
+        return ec.query_range(self._plain(), int(span.location))
+
+    def _query_range(self):
+        """要被替换掉的范围：`;查询词` 那一段（`location, length`）。"""
+        from . import editor_capabilities as ec
+
+        return self._trigger_span(ec.SNIPPET_TRIGGERS)
+
+    def _skill_range(self):
+        """要被替换掉的范围：`#查询词` 那一段（`location, length`）。"""
+        from . import editor_capabilities as ec
+
+        return self._trigger_span(ec.SKILL_TRIGGERS)
 
     def _load_snippet_for_edit(self, row):
         """把选中片段的库存原文放进当前输入框，| 留在正文里。"""
