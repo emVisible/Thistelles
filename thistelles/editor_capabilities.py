@@ -416,6 +416,29 @@ def query_range(plain: str, cursor: int):
     return None
 
 
+class ClosePanelCapability(cap.Capability):
+    """Esc 关闭面板。
+
+    **优先级最低**：Esc 先给局部状态——预览浮层、模板。
+    只有那些都不在场时，Esc 才关面板。
+
+    早先这条整段丢了：`ACT_CLOSE` 常量定义了却没人返回，
+    palette 里也没有处理分支，于是「Esc 关不了面板」。
+    和 ACT_ENTER_TEMPLATE 是同一类问题——常量搬了过来，逻辑没搬。
+    """
+
+    name = "close_panel"
+    order = 90
+
+    def available(self, when: cap.When) -> bool:
+        return True
+
+    def handle(self, key, when):
+        if key.is_(KEY_ESCAPE):
+            return ACT_CLOSE
+        return PASS
+
+
 def build_default_registry(lookup=None, preview_open=None) -> cap.Registry:
     """面板默认的能力组合。顺序由各能力的 order 决定。"""
     return cap.Registry(
@@ -429,6 +452,7 @@ def build_default_registry(lookup=None, preview_open=None) -> cap.Registry:
             WordDeleteCapability(),
             EnterTemplateCapability(),
             SendCapability(),
+            ClosePanelCapability(),
             SaveSnippetCapability(),
         ]
     )

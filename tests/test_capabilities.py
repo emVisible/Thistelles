@@ -607,3 +607,135 @@ class EnterEntersTemplate(unittest.TestCase):
         first = p._template["name"]
         p.handleKey_(self._key(p, 36))
         self.assertEqual(p._template["name"], first)
+
+
+class EscapeExitsProperly(unittest.TestCase):
+    """Esc 的两级语义。
+
+    1. 有局部状态（预览浮层 / 模板）时，先退出那一层，面板留着
+    2. 都没有时，关面板
+
+    **这也是重构丢掉的一条**：`ACT_CLOSE` 常量定义了、palette 里却
+    没有处理分支，没有任何能力返回它，于是「Esc 关不了面板」。
+
+    和 ACT_ENTER_TEMPLATE 同一类问题：常量搬了过来，逻辑没搬。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from AppKit import NSApplication
+
+        cls.app = NSApplication.sharedApplication()
+        cls.app.setActivationPolicy_(1)
+
+    def setUp(self):
+        import tempfile
+
+        from thistelles import paths
+
+        self._tmp = tempfile.mkdtemp()
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+        from thistelles import templates as tpl
+
+        tpl.seed_builtin()
+
+    def _panel(self):
+        from thistelles import config
+        from thistelles.palette import Palette
+
+        class _Host:
+            _slip_open = False
+
+            def config_get(self, key, default=None):
+                return config.DEFAULTS.get(key, default)
+
+            def apply_config(self, *a, **k):
+                pass
+
+            def suspend_global_hotkeys(self):
+                pass
+
+            def resume_global_hotkeys(self):
+                pass
+
+            def version_string(self):
+                return "test"
+
+            def _tr(self, key):
+                return str(key)
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        return p
+
+    def _key(self, p, code):
+        from AppKit import NSEvent, NSEventTypeKeyDown, NSMakePoint
+
+        win = p.window
+        return NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            NSEventTypeKeyDown, NSMakePoint(0, 0), 0, 0,
+            win.windowNumber() if win is not None else 0,
+            None, "\x00", "\x00", False, code,
+        )
+
+    def test_escape_closes_panel_when_plain(self):
+        """什么都没有时，Esc 关面板。"""
+        p = self._panel()
+        self.assertTrue(p.is_open())
+        self.assertTrue(p.handleKey_(self._key(p, 53)))
+        self.assertFalse(p.is_open(), "Esc 必须能关面板")
+
+    def test_escape_in_template_clears_and_keeps_panel(self):
+        """在模板里按 Esc：清空正文、回到空草稿、面板留着。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        p.handleKey_(self._key(p, 36))
+        self.assertIsNotNone(p._template, "前提：已进模板")
+
+        p.slip.setSelectedRange_((p._slots[0][0], 0))
+        p.slip.insertText_("填了点东西")
+        self.assertTrue(p._plain())
+
+        p.handleKey_(self._key(p, 53))
+        self.assertIsNone(p._template, "应退出模板")
+        self.assertEqual(p._plain(), "", "应清空正文回到空草稿")
+        self.assertTrue(p.is_open(), "面板不该被一起关掉")
+
+    def test_escape_in_template_clears_skeleton_marks(self):
+        """清空要连骨架标记一起去掉，否则新打的字也删不掉。"""
+        from thistelles.palette import SlipText
+
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        p.handleKey_(self._key(p, 36))
+        p.handleKey_(self._key(p, 53))
+
+        p.slip.insertText_("普通文字")
+        st = p.slip.textStorage()
+        v, _ = st.attribute_atIndex_effectiveRange_(SlipText.TT_SKELETON, 0, None)
+        self.assertFalse(v, "退出后打的新字不该带骨架标记")
+        self.assertTrue(
+            p.slip.shouldChangeTextInRange_replacementString_((0, 4), ""),
+            "新打的字必须能删",
+        )
+
+    def test_second_escape_closes_panel(self):
+        """退出模板后再按 Esc，才关面板。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        p.handleKey_(self._key(p, 36))
+        p.handleKey_(self._key(p, 53))     # 退模板
+        self.assertTrue(p.is_open())
+        p.handleKey_(self._key(p, 53))     # 再 Esc 关面板
+        self.assertFalse(p.is_open())
+
+    def test_escape_after_template_leaves_blank_draft(self):
+        """退出后是空草稿：模板菜单在、正文空。"""
+        p = self._panel()
+        p.handleKey_(self._key(p, 124))
+        p.handleKey_(self._key(p, 36))
+        p.handleKey_(self._key(p, 53))
+        self.assertEqual(p._plain(), "")
+        self.assertTrue(p._template_names, "模板菜单仍该在")
