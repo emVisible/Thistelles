@@ -529,6 +529,7 @@ class Palette(NSObject):
         self._mute = False
         self._pick = None
         self._rows = []
+        self._row_notes = []
         self._snippet_edit = False
         self._hidden_for_capture = False
         # 模板模式：进入后骨架不可删，Tab 在插值位之间跳。
@@ -1891,7 +1892,12 @@ class Palette(NSObject):
             key = "palette_tab"
         else:
             key = "palette_send"
-        self.hintLabel.setStringValue_(self._hint or self.app._tr(key))
+        # 候选被截断时的提示优先于通用文案——它说的是「你看到的不是全部」，
+        # 比「↩ 送出」更要紧。但压不过显式设置的 `_hint`（那是刚发生的操作回执）。
+        note = self._row_notes[0] if self._row_notes else ""
+        self.hintLabel.setStringValue_(
+            self._hint or note or self.app._tr(key)
+        )
         self._placeholder = self.app._tr("palette_empty")
 
     def _mode_text(self) -> str:
@@ -1929,6 +1935,7 @@ class Palette(NSObject):
                 if hit:
                     rows = hit + rows[: _LIST_CAP - 1]
             self._rows = rows
+            self._row_notes = []
         elif self._template is not None:
             # 模板里也要能用片段——这是组合式系统的基本要求：
             # 模板给结构，片段给内容，两者本来就该能嵌套。
@@ -1940,6 +1947,7 @@ class Palette(NSObject):
             # 半成品正文里匹配出来的东西与眼前这个字段无关。
             found = self._snippet_query_range()
             self._rows = []
+            self._row_notes = []
             if found is not None:
                 _start, query = found
                 self._rows = snippets.match_rows(query, table)[: pipe.ROW_CAP]
@@ -1948,9 +1956,9 @@ class Palette(NSObject):
             # 顺序 = 能力优先级：片段在前（人主动要的），补全在后。
             # 「模板里能不能用片段」这类问题因此不再需要特殊判断——
             # 片段能力只要可用就会贡献行，跟在不在模板里无关。
-            self._rows = self._capabilities.collect_rows(self._snapshot_when())[
-                : pipe.ROW_CAP
-            ]
+            when = self._snapshot_when()
+            self._rows = self._capabilities.collect_rows(when)[: pipe.ROW_CAP]
+            self._row_notes = self._capabilities.collect_notes(when)
         self._suffix = self._completion_suffix(plain)
         if self._pick is not None and not (0 <= self._pick < len(self._rows)):
             self._pick = None

@@ -150,6 +150,89 @@ class SkillCandidates(unittest.TestCase):
 
 
 @unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class SkillTruncationNote(unittest.TestCase):
+    """`#` 空查询只显示 7 个，必须告诉人还剩几个。
+
+    这条修的是一个「看起来正常」的缺陷：索引里有 14 个有词技能，打 `#`
+    只看到 7 行，界面没有任何地方说还有别的。人不会想到继续打字缩小范围，
+    只会以为技能就这么几个。
+
+    提示走标题栏而不是列表末尾——列表高度固定 4 行，第 5 行起根本不画。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from thistelles.testing import init_test_app
+
+        cls.app = init_test_app()
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        from thistelles import paths
+
+        paths.set_root(self._tmp)
+        self.addCleanup(lambda: paths.set_root(None))
+
+        self.skills_dir = str(Path(self._tmp) / "skills")
+        for i in range(14):
+            _write_skill(
+                self.skills_dir, f"skill-{i:02d}--self", f"skill-{i:02d}",
+                [f"词{i}"], f"说明{i}",
+            )
+        self._env_old = dict(os.environ)
+        os.environ["THISTELLES_SKILLS_DIR"] = self.skills_dir
+        os.environ["THISTELLES_SKILL_INDEX"] = str(Path(self._tmp) / "none.json")
+
+        def restore_env():
+            os.environ.clear()
+            os.environ.update(self._env_old)
+
+        self.addCleanup(restore_env)
+
+    def _panel(self, text, cursor=None):
+        from thistelles.palette import Palette
+
+        p = Palette.alloc().initWithApp_(_Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        p.slip.setString_(text)
+        st = p.slip.textStorage()
+        if int(st.length()) > 0:
+            st.setAttributes_range_(p._typing, (0, int(st.length())))
+        p.slip.setSelectedRange_((len(text) if cursor is None else cursor, 0))
+        p._refresh_rows()
+        return p
+
+    def _hint(self, p):
+        return str(p.hintLabel.stringValue())
+
+    def test_hash_shows_remaining_count(self):
+        p = self._panel("#", 1)
+        self.assertEqual(len([r for r in p._rows if r.get("kind") == "skill"]), 7)
+        self.assertIn("还有 7 个", self._hint(p))
+
+    def test_typing_hides_note(self):
+        """一打字就是筛，通常不足 7 条，提示该消失。"""
+        p = self._panel("#词1", 3)
+        self.assertNotIn("还有", self._hint(p))
+
+    def test_no_note_when_nothing_cut(self):
+        p = self._panel("#", 1)
+        # 只留 3 个技能时不该提示
+        for i in range(3, 14):
+            import shutil
+
+            shutil.rmtree(Path(self.skills_dir) / f"skill-{i:02d}--self")
+        p._refresh_rows()
+        self.assertNotIn("还有", self._hint(p))
+
+    def test_note_is_not_a_candidate_row(self):
+        """提示不能变成一条可选行——否则 ↓ 会停在一句不可选的话上。"""
+        p = self._panel("#", 1)
+        self.assertTrue(all(r.get("kind") == "skill" for r in p._rows))
+
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
 class SkillInsert(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

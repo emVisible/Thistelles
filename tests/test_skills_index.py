@@ -175,6 +175,45 @@ class MatchRows(unittest.TestCase):
         self.assertEqual(row["path"], "/abs/skills/diagnosing-bugs/SKILL.md")
 
 
+class Truncation(unittest.TestCase):
+    """空查询被截断时要把「还剩几个」交出来，否则人以为总共就这么多。"""
+
+    TABLE = [
+        {
+            "name": f"skill-{i:02d}",
+            "keywords": [f"词{i}"],
+            "description": f"说明{i}",
+            "path": f"/abs/skills/skill-{i:02d}/SKILL.md",
+        }
+        for i in range(14)
+    ]
+
+    def test_more_is_zero_when_nothing_cut(self):
+        _rows, more = si.match_rows_with_more("", self.TABLE[:3], limit=7)
+        self.assertEqual(more, 0)
+
+    def test_more_counts_cut_rows(self):
+        rows, more = si.match_rows_with_more("", self.TABLE, limit=7)
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(more, 7)
+
+    def test_query_usually_does_not_cut(self):
+        """一打字就是筛，筛出来的通常不足 limit，也就不该有提示。"""
+        rows, more = si.match_rows_with_more("词1", self.TABLE, limit=7)
+        self.assertLess(len(rows), 7)
+        self.assertEqual(more, 0)
+
+    def test_match_rows_matches_with_more_rows(self):
+        """两个入口必须给同样的行，不然提示与列表会对不上。"""
+        self.assertEqual(
+            si.match_rows("", self.TABLE), si.match_rows_with_more("", self.TABLE)[0]
+        )
+
+    def test_rows_stay_sorted_when_cut(self):
+        rows, _more = si.match_rows_with_more("", self.TABLE, limit=3)
+        self.assertEqual([r["name"] for r in rows], ["skill-00", "skill-01", "skill-02"])
+
+
 class EnvOverrides(unittest.TestCase):
     def test_env_points_load_at_temp_dirs(self):
         tmp = tempfile.mkdtemp()
