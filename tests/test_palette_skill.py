@@ -75,10 +75,9 @@ def _write_skill(directory, dir_name, name, keywords, description="一句话说�
 class SkillCandidates(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from AppKit import NSApplication
+        from thistelles.testing import init_test_app
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -154,10 +153,9 @@ class SkillCandidates(unittest.TestCase):
 class SkillInsert(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from AppKit import NSApplication
+        from thistelles.testing import init_test_app
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -238,10 +236,9 @@ class SkillInsert(unittest.TestCase):
 class SkillAndSnippetCoexist(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from AppKit import NSApplication
+        from thistelles.testing import init_test_app
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -318,10 +315,9 @@ class MissingSkillSources(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from AppKit import NSApplication
+        from thistelles.testing import init_test_app
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()

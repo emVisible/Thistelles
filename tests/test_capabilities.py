@@ -294,6 +294,7 @@ class SkillTrigger(unittest.TestCase):
 
 class Observability(unittest.TestCase):
     """能直接问「现在有什么可用」——这是旧结构给不出的能力。"""
+
     def test_describe_lists_active(self):
         reg = ec.build_default_registry()
         info = cap.describe(cap.When(in_template=True, plain="x"), reg)
