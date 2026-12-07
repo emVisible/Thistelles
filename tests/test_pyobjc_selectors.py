@@ -121,8 +121,8 @@ class NoAccidentalSelectors(unittest.TestCase):
         sys.path.insert(0, str(REPO))
         from AppKit import NSApplication
 
-        app = NSApplication.sharedApplication()
-        app.setActivationPolicy_(1)  # accessory：不进 Dock，也不需要前台
+        from thistelles.testing import init_test_app
+        app = init_test_app()  # accessory：不进 Dock，也不需要前台
 
         from thistelles import config
         from thistelles.settings_window import SettingsPanel

@@ -254,8 +254,8 @@ class ArrowNavWiredIntoPanel(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         import tempfile
@@ -369,8 +369,8 @@ class ArrowKeysDoNotBlockEachOther(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         import tempfile
@@ -501,8 +501,8 @@ class EnterEntersTemplate(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         import tempfile
@@ -625,8 +625,8 @@ class EscapeExitsProperly(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         import tempfile

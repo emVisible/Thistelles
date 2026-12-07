@@ -60,8 +60,8 @@ class SnippetTrigger(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -139,8 +139,8 @@ class SnippetAsTag(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -227,8 +227,8 @@ class TagPreview(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -317,8 +317,8 @@ class TagActuallyDraws(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -412,8 +412,8 @@ class DrawFailuresDoNotCrash(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()

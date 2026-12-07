@@ -92,8 +92,8 @@ class WiredIntoPalette(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def _panel(self, text=""):
         import tempfile
