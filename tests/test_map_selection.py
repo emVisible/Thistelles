@@ -30,8 +30,8 @@ class SelectionOverlayTest(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def _overlay(self):
         from thistelles.map import selection
@@ -200,8 +200,8 @@ class PinTest(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def _png(self):
         # 生成 40x30 的纯色 PNG，避免依赖外部文件
@@ -246,8 +246,8 @@ class PinBehavior(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def _png(self, w=40, h=30):
         import Quartz

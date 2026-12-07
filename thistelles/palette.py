@@ -967,9 +967,19 @@ class Palette(NSObject):
             return True
         if action == ec.ACT_NAV_STAY:
             return True
+        if action == ec.ACT_CLOSE:
+            self.close()
+            return True
         if action == ec.ACT_CLOSE_PREVIEW:
             self.close_tag_preview()
             return True
+        if action == ec.ACT_ENTER_TEMPLATE:
+            # 进入当前高亮的模板。索引越界就当没这回事，
+            # 交回给调用方（回车继续走送出）。
+            pick = self._template_pick
+            if pick is not None and 0 <= pick < len(self._template_names):
+                return self.enter_template(self._template_names[pick])
+            return False
         if action == ec.ACT_EXIT_TEMPLATE:
             self.exit_template()
             return True
@@ -1107,19 +1117,35 @@ class Palette(NSObject):
         return True
 
     def exit_template(self):
-        """退出模板回到草稿模式。已经输入的内容留着，只是不再受骨架约束。"""
+        """退出模板，**回到刚呼出面板时的空白草稿**。
+
+        为什么清空而不是保留：模板是「填一份东西」的容器，Esc 的语义是
+        「这份我不填了」。留下半截骨架残渣（时间：、参会：）再当普通文字
+        送出去，几乎不会是想要的。
+
+        要保留内容改成普通文字的场合：先按 Esc 后又想留，可以撤销（⌘Z），
+        或者整段重打。取舍是「干净的退出」优先——这是主人选的。
+
+        清空要连骨架标记一起去掉，否则残留属性会让新输入的字也删不掉。
+        """
         self._template = None
         self._slots = []
         self._slot_index = 0
+        self._slot_values = {}
         slip = self.slip
         if slip is not None:
             storage = slip.textStorage()
-            if storage is not None and int(storage.length()) > 0:
-                # 去掉骨架标记，否则退出后仍然删不掉
-                storage.removeAttribute_range_(
-                    SlipText.TT_SKELETON, (0, int(storage.length()))
-                )
+            if storage is not None:
+                self._mute = True
+                try:
+                    slip.setString_("")
+                    slip.setTypingAttributes_(self._typing)
+                    slip.didChangeText()
+                finally:
+                    self._mute = False
+            slip.setSelectedRange_((0, 0))
         self._refresh_rows()
+        self._refresh_header()
 
     def _goto_slot(self, index):
         """把光标移到第 index 个插值位，并选中同名的所有位置。"""

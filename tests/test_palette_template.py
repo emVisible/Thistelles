@@ -56,8 +56,8 @@ class TemplateMode(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -201,8 +201,8 @@ class ArrowSwitchesTemplates(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -355,8 +355,8 @@ class CommandArrowAlwaysSwitches(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -444,8 +444,8 @@ class NamedSlotSync(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
@@ -605,8 +605,8 @@ class SnippetsInsideTemplates(unittest.TestCase):
     def setUpClass(cls):
         from AppKit import NSApplication
 
-        cls.app = NSApplication.sharedApplication()
-        cls.app.setActivationPolicy_(1)
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
 
     def setUp(self):
         self._tmp = tempfile.mkdtemp()
