@@ -421,11 +421,23 @@ class SlipText(NSTextView):
         蓝色下划线样式，还会被当成 URL 参与复制与拖拽，副作用太多。
         这里只做一次位置命中检测——点中了就弹窗，没点中就完全交给
         NSTextView 走原来的选中与拖动逻辑（不能拦，否则选不了字）。
+
+        **装饰性判断整段包在 try 里**：光标定位是输入框最基本的操作。
+        早先这里的位置换算把 PyObjC 返回的 `(index, fraction)` 元组当整数
+        用，每次都抛 TypeError，异常穿过 ObjC 回调后整次点击被丢掉——
+        表现就是「鼠标点击不会让光标到对应位置」。以后再有类似错误，
+        也必须退回 super，不能连累定位。
         """
         owner = self.palette
-        if owner is not None and self._tag_at_event(event) is not None:
-            owner.show_tag_preview(self._tag_at_event(event))
-            return
+        if owner is not None:
+            try:
+                token = self._tag_at_event(event)
+            except Exception:
+                logger.exception("palette: tag 命中检测失败")
+                token = None
+            if token is not None:
+                owner.show_tag_preview(token)
+                return
         objc.super(SlipText, self).mouseDown_(event)
 
     def rightMouseDown_(self, event):
@@ -485,25 +497,10 @@ class SlipText(NSTextView):
 
     def _tag_at_event(self, event):
         """屏幕坐标 → 字符位置 → 该位置的 tag 名字。没命中返回 None。"""
+        index = self._char_index_at_event(event)
+        if index is None:
+            return None
         storage = self.textStorage()
-        layout = self.layoutManager()
-        container = self.textContainer()
-        if storage is None or layout is None or container is None:
-            return None
-        try:
-            point = self.convertPoint_fromView_(event.locationInWindow(), None)
-            origin = self.textContainerOrigin()
-            in_container = (
-                point.x - origin.x - float(container.lineFragmentPadding()),
-                point.y - origin.y,
-            )
-            index = layout.characterIndexForPoint_inTextContainer_fractionOfDistanceBetweenInsertionPoints_(
-                in_container, container, None
-            )
-        except Exception:
-            return None
-        if not (0 <= index < int(storage.length())):
-            return None
         try:
             value, _ = storage.attribute_atIndex_effectiveRange_(
                 self.TT_TAG_NAME, index, None
