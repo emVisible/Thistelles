@@ -388,7 +388,12 @@ class CommandArrowAlwaysSwitches(unittest.TestCase):
         self.addCleanup(cleanup)
         return p
 
-    def test_cmd_arrow_switches_with_text_present(self):
+    def test_cmd_arrow_moves_caret_not_template(self):
+        """⌘→ 是「行尾」，不再切模板。
+
+        早先为了「正文里有字也能换模板」占用了 ⌘←/⌘→，但 Enter 进模板
+        要求正文为空，占着也进不去；而 macOS 的移动快捷键是刚需。
+        """
         p = self._panel()
         p.slip.setString_("正文里有字")
         st = p.slip.textStorage()
@@ -397,9 +402,10 @@ class CommandArrowAlwaysSwitches(unittest.TestCase):
         self.assertFalse(p._board_is_blank())
 
         before = p._template_pick
-        self.assertTrue(p.handleKey_(_cmd_arrow_event(124, p)))
-        self.assertNotEqual(p._template_pick, before, "⌘→ 必须能切模板")
+        self.assertTrue(p.slip.performKeyEquivalent_(_cmd_arrow_event(124, p)))
+        self.assertEqual(p._template_pick, before, "⌘→ 不该再切模板")
         self.assertEqual(p._plain(), "正文里有字", "切模板不该动正文")
+        self.assertEqual(p.slip.selectedRange()[0], 5, "⌘→ 必须落到行尾")
 
     def test_cmd_arrow_does_not_delete_text(self):
         p = self._panel()

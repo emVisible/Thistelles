@@ -321,8 +321,9 @@ class TemplatePickCapability(cap.Capability):
     只在「面板是空的」时候接管方向键。正文有字时方向键是挪光标，
     这是正确行为，不该被抢。
 
-    ⌘←/⌘→ 任何时候都能切：人从模板退出后想换一个，正文里是有字的，
-    这时普通方向键不响应，会让人以为功能又坏了。
+    这里**不再接管 ⌘←/⌘→**：那两个是 macOS 的「行首/行尾」，聚合 input
+    里也要能用。早先为了「从模板退出后正文里有字也能换模板」占用了它们，
+    但那时 Enter 进模板又要求正文为空，占着也进不去，是空转的键位。
     """
 
     name = "template_pick"
@@ -346,8 +347,6 @@ class TemplatePickCapability(cap.Capability):
         if key.code not in (KEY_LEFT, KEY_RIGHT):
             return PASS
         step = 1 if key.code == KEY_RIGHT else -1
-        if key.cmd:
-            return ("cycle_template", step)   # ⌘←/⌘→ 任何时候都能用
         if key.bare and when.board_blank:
             # 普通左右键只在面板为空时接管；有正文时是挪光标
             return ("cycle_template", step)

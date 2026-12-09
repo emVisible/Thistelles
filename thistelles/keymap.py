@@ -83,6 +83,51 @@ def is_snippet_save_key(keycode, shift=False, alt=False, ctrl=False, cmd=False) 
     return code == CHAR_TO_VK["s"] and cmd and not (shift or alt or ctrl)
 
 
+# 方向键与删除键的虚拟键码（Carbon / NSEvent 同一套编号）
+KEY_LEFT = 123
+KEY_RIGHT = 124
+KEY_DOWN = 125
+KEY_UP = 126
+KEY_BACKSPACE = 51
+KEY_FORWARD_DELETE = 117
+
+# ⌘ + 方向键 / 删除键 → NSTextView 的标准动作名。
+#
+# 为什么菜单栏应用得自己认领：这些组合键在普通应用里由「编辑 > 移动」
+# 菜单项接住（菜单项就是这些 selector）。我们没有菜单栏，⌘← 到了视图
+# 就没人认，表现是「按了没反应」。NSTextView 自己实现了这些动作，
+# 直接按名字调过去即可。
+#
+# 为什么不处理 ⌥←/⌥→：那两组在 StandardKeyBinding.dict 里，走
+# interpretKeyEvents 就能到 NSTextView，不需要拦。
+_NAV_ACTIONS = {
+    KEY_LEFT: ("moveToBeginningOfLine", "moveToBeginningOfLineAndModifySelection"),
+    KEY_RIGHT: ("moveToEndOfLine", "moveToEndOfLineAndModifySelection"),
+    KEY_UP: ("moveToBeginningOfDocument", "moveToBeginningOfDocumentAndModifySelection"),
+    KEY_DOWN: ("moveToEndOfDocument", "moveToEndOfDocumentAndModifySelection"),
+    KEY_BACKSPACE: ("deleteToBeginningOfLine", None),
+    KEY_FORWARD_DELETE: ("deleteToEndOfLine", None),
+}
+
+
+def nav_action(keycode, shift=False, alt=False, ctrl=False, cmd=False) -> str | None:
+    """⌘ + 方向键/退格 → NSTextView 动作名；不是这些组合返回 None。
+
+    只认 ⌘（可叠 ⇧）。⌃/⌥ 一起按下时不抢：⌥ 的按词移动由系统的
+    key binding 负责，⌃ 与系统快捷键冲突。
+    """
+    if not cmd or alt or ctrl:
+        return None
+    try:
+        pair = _NAV_ACTIONS.get(int(keycode))
+    except (TypeError, ValueError):
+        return None
+    if pair is None:
+        return None
+    plain, extend = pair
+    return extend if (shift and extend) else plain
+
+
 RETURN_NEWLINE = "newline"
 RETURN_SEND = "send"
 RETURN_IME = "ime"

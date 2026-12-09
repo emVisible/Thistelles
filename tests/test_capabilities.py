@@ -138,12 +138,11 @@ class KeyDispatch(unittest.TestCase):
         name, _result = self._dispatch(cap.Key(ec.KEY_RIGHT), when)
         self.assertNotEqual(name, "template_pick")
 
-    def test_cmd_arrow_cycles_even_with_text(self):
-        """⌘←/⌘→ 任何时候都能切——人从模板退出来后正文里有字。"""
+    def test_cmd_arrow_is_not_a_template_key(self):
+        """⌘←/⌘→ 归文本导航（行首/行尾），模板能力不再认领。"""
         when = cap.When(template_names=("A", "B"), plain="写了点东西")
-        name, result = self._dispatch(cap.Key(ec.KEY_RIGHT, cmd=True), when)
-        self.assertEqual(name, "template_pick")
-        self.assertEqual(result, ("cycle_template", 1))
+        name, _result = self._dispatch(cap.Key(ec.KEY_RIGHT, cmd=True), when)
+        self.assertNotEqual(name, "template_pick")
 
     def test_enter_sends(self):
         name, result = self._dispatch(cap.Key(ec.KEY_RETURN), cap.When(plain="x"))

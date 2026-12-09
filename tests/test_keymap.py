@@ -218,5 +218,47 @@ class SnippetSaveKeyTest(unittest.TestCase):
         self.assertFalse(km.is_snippet_save_key(None, cmd=True))
 
 
+class NavActionTest(unittest.TestCase):
+    """⌘ + 方向键/删除键 → NSTextView 的标准动作名。
+
+    菜单栏应用没有编辑菜单，这些组合键没人接；映射表是它们唯一的入口。
+    """
+
+    def test_cmd_arrows(self):
+        self.assertEqual(km.nav_action(km.KEY_LEFT, cmd=True), "moveToBeginningOfLine")
+        self.assertEqual(km.nav_action(km.KEY_RIGHT, cmd=True), "moveToEndOfLine")
+        self.assertEqual(km.nav_action(km.KEY_UP, cmd=True), "moveToBeginningOfDocument")
+        self.assertEqual(km.nav_action(km.KEY_DOWN, cmd=True), "moveToEndOfDocument")
+
+    def test_cmd_shift_extends_selection(self):
+        self.assertEqual(
+            km.nav_action(km.KEY_LEFT, cmd=True, shift=True),
+            "moveToBeginningOfLineAndModifySelection",
+        )
+        self.assertEqual(
+            km.nav_action(km.KEY_RIGHT, cmd=True, shift=True),
+            "moveToEndOfLineAndModifySelection",
+        )
+
+    def test_cmd_delete_keys(self):
+        self.assertEqual(km.nav_action(km.KEY_BACKSPACE, cmd=True), "deleteToBeginningOfLine")
+        self.assertEqual(
+            km.nav_action(km.KEY_FORWARD_DELETE, cmd=True), "deleteToEndOfLine"
+        )
+
+    def test_does_not_steal_option_or_ctrl(self):
+        """⌥ 的按词移动归系统 key binding，⌃ 与系统快捷键冲突。"""
+        self.assertIsNone(km.nav_action(km.KEY_LEFT, cmd=True, alt=True))
+        self.assertIsNone(km.nav_action(km.KEY_LEFT, cmd=True, ctrl=True))
+
+    def test_requires_cmd(self):
+        self.assertIsNone(km.nav_action(km.KEY_LEFT))
+        self.assertIsNone(km.nav_action(km.KEY_BACKSPACE))
+
+    def test_unknown_key(self):
+        self.assertIsNone(km.nav_action(999, cmd=True))
+        self.assertIsNone(km.nav_action(None, cmd=True))
+
+
 if __name__ == "__main__":
     unittest.main()

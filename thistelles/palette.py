@@ -67,6 +67,7 @@ from .keymap import (
     RETURN_SEND,
     edit_action,
     is_snippet_save_key,
+    nav_action,
     nav_key_action,
     return_key_action,
 )
@@ -558,7 +559,32 @@ class SlipText(NSTextView):
             action = edit_action(int(event.keyCode()), shift=bool(flags & FLAG_SHIFT))
             if action is not None and self._run_edit(action):
                 return True
+            nav = nav_action(
+                int(event.keyCode()),
+                shift=bool(flags & FLAG_SHIFT),
+                alt=alt,
+                ctrl=ctrl,
+                cmd=cmd,
+            )
+            if nav is not None and self._run_nav(nav):
+                return True
         return objc.super(SlipText, self).performKeyEquivalent_(event)
+
+    def _run_nav(self, action):
+        """执行 NSTextView 的移动/删除动作（⌘←、⌘⌫ 等）。
+
+        直接按名字调视图自己的方法：这些动作在普通应用里由编辑菜单接住，
+        我们只能自己派发。
+        """
+        method = getattr(self, action + "_", None)
+        if method is None:
+            return False
+        try:
+            method(None)
+        except Exception:
+            logger.exception("palette: nav action failed: %s", action)
+            return False
+        return True
 
     def _run_edit(self, action):
         if action in self._DIRECT_EDITS:
