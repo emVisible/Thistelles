@@ -1216,59 +1216,40 @@ class VoiceInputApp(rumps.App):
         logger.info("palette: send %d chars -> %s", len(text), where or "?")
         self._output_text(text, "slip", target=target, min_delay=200)
 
-    def commit_palette_rich(self, text, rtf, target):
+    def commit_palette_rich(self, text, rtfd, target, pngs=None, pid=0):
         """送出带图的富文本。
 
         与 commit_palette 的区别只在投递方式：不能走 `_output_text`（它基于
-        纯文本 + pbcopy）。这里直接把 RTF 写进剪贴板，再模拟 Cmd+V。
+        纯文本 + pbcopy）。剪贴板与粘贴都在 `inserter.deliver_rich` 里。
 
-        为什么要同时写纯文本：有些目标（终端、搜索框）只认文字，拿到 RTF
-        会一片空白。两种格式都写，由目标自己挑能用的一种。
+        `pid` 由面板传进来：`target` 是 (bundle id, 应用名)，不是 pid。
+        早先这里写 `int(target[0])`，bundle id 转整数直接抛 ValueError，
+        粘贴那一步被 except 吞掉——这就是「图片送不出去」的根因。
         """
-        target = target or (0, "")
+        target = target or ("", "")
         where = target[1] if target else ""
+        pngs = [p for p in (pngs or []) if p]
         logger.info(
-            "palette: send rich (%d chars, rtf %s) -> %s",
+            "palette: send rich (%d chars, rtfd %s, %d png) -> %s (pid=%s)",
             len(text or ""),
-            f"{len(rtf)}B" if rtf else "none",
+            f"{len(rtfd)}B" if rtfd else "none",
+            len(pngs),
             where or "?",
+            pid,
         )
-        ok = False
-        try:
-            from AppKit import NSPasteboard, NSPasteboardTypeRTF, NSPasteboardTypeString
-            from Foundation import NSData
+        delay = max(int(self._config.get("paste_delay_ms", 120) or 0), 200)
 
-            board = NSPasteboard.generalPasteboard()
-            board.clearContents()
-            types = [NSPasteboardTypeString]
-            if rtf:
-                types.insert(0, NSPasteboardTypeRTF)
-            board.declareTypes_owner_(types, None)
-            if rtf:
-                board.setData_forType_(
-                    NSData.dataWithBytes_length_(rtf, len(rtf)), NSPasteboardTypeRTF
-                )
-            if text:
-                board.setString_forType_(text, NSPasteboardTypeString)
-            ok = True
-        except Exception:
-            logger.exception("rich: 写剪贴板失败")
+        def worker():
+            try:
+                pasted = ins.deliver_rich(text, rtfd, pngs, delay, pid)
+                logger.info("rich: paste -> %s", pasted)
+                if not pasted:
+                    self._queue.put(("notify_insert_failed", None))
+            except Exception:
+                logger.exception("rich: 投递失败")
+                self._queue.put(("notify_insert_failed", None))
 
-        if not ok:
-            # 失败就退回纯文本路径，别让人以为送出去了
-            if text:
-                self._output_text(text, "slip", target=target, min_delay=200)
-            return
-
-        # 剪贴板已就绪，模拟粘贴到记下的目标
-        try:
-            pid = int(target[0]) if target and target[0] else 0
-            from . import inserter as ins
-
-            pasted = ins.paste_at_cursor(pid)
-            logger.info("rich: paste -> %s", pasted)
-        except Exception:
-            logger.exception("rich: 粘贴失败")
+        threading.Thread(target=worker, daemon=True).start()
 
     def note_ripened(self, text):
         preview = (text[:60] + "…") if text and len(text) > 60 else (text or "")

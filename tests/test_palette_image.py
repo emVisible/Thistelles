@@ -42,6 +42,8 @@ class _Host:
     def __init__(self):
         self.sent_plain = None
         self.sent_rich = None
+        self.sent_pngs = []
+        self.sent_pid = None
 
     def config_get(self, key, default=None):
         from thistelles import config
@@ -68,8 +70,10 @@ class _Host:
     def commit_palette(self, text, target):
         self.sent_plain = text
 
-    def commit_palette_rich(self, text, rtf, target):
-        self.sent_rich = (text, rtf)
+    def commit_palette_rich(self, text, rtfd, target, pngs=None, pid=0):
+        self.sent_rich = (text, rtfd)
+        self.sent_pngs = list(pngs or [])
+        self.sent_pid = pid
 
 
 @unittest.skipUnless(_have_appkit(), "需要 AppKit")
@@ -125,9 +129,47 @@ class PaletteImageTest(unittest.TestCase):
         p.send()
         self.assertIsNone(host.sent_plain, "有图时必须走富文本路径")
         self.assertIsNotNone(host.sent_rich)
-        text, rtf = host.sent_rich
+        text, rtfd = host.sent_rich
         self.assertIn("说明", text)
-        self.assertTrue(rtf and len(rtf) > 100)
+        self.assertTrue(rtfd and len(rtfd) > 100, "必须导出富文本数据")
+
+    def test_rich_send_carries_flat_rtfd_and_png(self):
+        """导出的必须是扁平 RTFD，并带一份 PNG。
+
+        `RTFDFromRange:` 对有附件的文本返回的是 RTFD 包（rtfd\\0...），
+        早先被当成 `public.rtf` 写进剪贴板，图贴不出来。
+        """
+        p, host = self._panel()
+        p._insert_image(_png())
+        p._shut_down = lambda restore: None
+        p.send()
+        _text, rtfd = host.sent_rich
+        self.assertTrue(rtfd.startswith(b"rtfd"), "必须是扁平 RTFD")
+        self.assertTrue(host.sent_pngs, "必须同时写一份 public.png")
+        self.assertTrue(host.sent_pngs[0].startswith(b"\x89PNG"))
+
+    def test_send_passes_target_pid_not_bundle_id(self):
+        """target 是 (bundle id, 名字)，pid 必须单独传。
+
+        早先 `commit_palette_rich` 写 `int(target[0])`，bundle id 转整数
+        抛 ValueError，粘贴整段被吞——「图片送不出去」就是这么来的。
+        """
+        p, host = self._panel()
+        p._insert_image(_png())
+        p._target_pid = 4321
+        p._shut_down = lambda restore: None
+        p.send()
+        self.assertEqual(host.sent_pid, 4321)
+
+    def test_image_only_send_has_no_placeholder_char(self):
+        """纯文本那份不能带附件占位符 U+FFFC。"""
+        p, host = self._panel()
+        p._insert_image(_png())
+        p._shut_down = lambda restore: None
+        p.send()
+        text, _rtfd = host.sent_rich
+        self.assertNotIn("\ufffc", text)
+        self.assertEqual(text, "")
 
     def test_send_text_only_stays_plain(self):
         p, host = self._panel()

@@ -297,5 +297,46 @@ class LandedTest(unittest.TestCase):
         self.assertFalse(ins.landed("something-else"))
 
 
+class RichDeliverTest(unittest.TestCase):
+    """带图投递：`deliver_rich` 的三条出口。
+
+    这条链上的真实事故：`commit_palette_rich` 把 (bundle id, 应用名)
+    当成 pid 去 `int()`，抛 ValueError 后被 except 吞掉，粘贴一次都没发。
+    所以这里锁住「pid 原样传给 paste_at_cursor」，以及无权限时只说真话。
+    """
+
+    def _run(self, trusted=True, pasted=True, writes_ok=True, pid=7):
+        calls = []
+        writes = []
+        with mock.patch.object(
+            ins, "set_rich_clipboard",
+            side_effect=lambda text, rtfd, pngs=None: writes.append((text, rtfd, pngs)) or writes_ok,
+        ), mock.patch.object(ins, "accessibility_trusted", return_value=trusted), \
+             mock.patch.object(
+                 ins, "paste_at_cursor",
+                 side_effect=lambda p=0: calls.append(p) or pasted,
+             ):
+            ok = ins.deliver_rich("说明", b"rtfd\x00data", [b"\x89PNG"], 0, pid)
+        return ok, calls, writes
+
+    def test_pastes_with_given_pid(self):
+        ok, calls, writes = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(calls, [7], "pid 必须原样传到粘贴事件")
+        self.assertEqual(writes[0][0], "说明")
+        self.assertEqual(writes[0][1], b"rtfd\x00data")
+
+    def test_without_accessibility_writes_clipboard_but_says_not_pasted(self):
+        ok, calls, writes = self._run(trusted=False)
+        self.assertFalse(ok, "没粘上就不能谎称已插入")
+        self.assertEqual(calls, [])
+        self.assertTrue(writes, "图必须留在剪贴板，人还能手动 ⌘V")
+
+    def test_clipboard_failure_does_not_paste(self):
+        ok, calls, _writes = self._run(writes_ok=False)
+        self.assertFalse(ok)
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

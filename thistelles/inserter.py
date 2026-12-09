@@ -134,6 +134,70 @@ def set_clipboard(text: str) -> bool:
         return False
 
 
+def set_rich_clipboard(text: str, rtfd: bytes | None, pngs=None) -> bool:
+    """把图文写进剪贴板：扁平 RTFD + 首张 PNG + 纯文本。
+
+    为什么要三种类型：
+    - `com.apple.flat-rtfd`：图文混排（备忘录 / 邮件 / TextEdit）
+    - `public.png`：聊天窗口与图片框只认图片类型，RTFD 它们不认
+    - 纯文本：终端、搜索框只认文字
+
+    为什么是 RTFD 而不是 RTF：`NSTextAttachment` 的图会被 AppKit 写成
+    RTFD 包（TXT.rtf + Attachment.png）。把这个包的字节当 `public.rtf`
+    写进去，目标按 RTF 解析只会看到一个指向包内文件的 `\\NeXTGraphic`，
+    图贴不出来——这就是「图片送不出去」的第二个原因。
+    """
+    pngs = [p for p in (pngs or []) if p]
+    try:
+        from AppKit import (
+            NSPasteboard,
+            NSPasteboardTypePNG,
+            NSPasteboardTypeRTFD,
+            NSPasteboardTypeString,
+        )
+        from Foundation import NSData
+
+        board = NSPasteboard.generalPasteboard()
+        board.clearContents()
+        types = []
+        if rtfd:
+            types.append(NSPasteboardTypeRTFD)
+        if pngs:
+            types.append(NSPasteboardTypePNG)
+        types.append(NSPasteboardTypeString)
+        board.declareTypes_owner_(types, None)
+        if rtfd:
+            board.setData_forType_(
+                NSData.dataWithBytes_length_(rtfd, len(rtfd)), NSPasteboardTypeRTFD
+            )
+        if pngs:
+            board.setData_forType_(
+                NSData.dataWithBytes_length_(pngs[0], len(pngs[0])),
+                NSPasteboardTypePNG,
+            )
+        if text:
+            board.setString_forType_(text, NSPasteboardTypeString)
+        return True
+    except Exception:
+        logger.exception("rich clipboard: 写剪贴板失败")
+        return False
+
+
+def deliver_rich(text: str, rtfd: bytes | None, pngs=None, delay_ms: int = 200, pid: int = 0) -> bool:
+    """写富文本剪贴板，等目标应用接过焦点，再粘贴。
+
+    返回是否真的发出了粘贴事件。没有辅助功能权限时只写剪贴板：
+    图还在，人还能手动 ⌘V，但别谎称「已插入」。
+    """
+    if not set_rich_clipboard(text, rtfd, pngs):
+        return False
+    if not accessibility_trusted(prompt=False):
+        logger.info("rich: 无辅助功能权限，图片只进剪贴板")
+        return False
+    time.sleep(delay_ms / 1000.0)
+    return paste_at_cursor(pid)
+
+
 def landed(eff: str) -> bool:
     """文本是否真的落到了用户能用的地方（光标处或剪贴板）。
 

@@ -5,6 +5,7 @@
 """
 
 import logging
+import time
 
 import objc
 from AppKit import (
@@ -564,6 +565,10 @@ class Palette(NSObject):
         self._slot_values: dict[str, str] = {}
         self._tag_preview = None
         self._syncing = False
+        # 输入框里的图片。[{attachment, png, added}]，按插入顺序。
+        # 为什么自己记：NSTextAttachment 是 ObjC 对象，挂不上 Python 属性；
+        # 而「右键复制」与「60 秒自动消失」都要按对象找它现在的位置。
+        self._images = []
         self._template_names = []    # 菜单里列出的模板名
         self._template_pick = None   # 菜单高亮的序号
         self._editing_token = None
@@ -734,20 +739,23 @@ class Palette(NSObject):
         NSAnimationContext.endGrouping()
 
     def send(self):
-        text = self._plain().strip()
+        text = self._plain().replace("\ufffc", "").strip()
         has_images = self.attachment_count() > 0
         # 有图时即使没有文字也要能送出——一张截图本身就是内容。
         if not text and not has_images:
             return
         target = self._target
-        rtf = self._export_rtf() if has_images else None
+        rtfd = self._export_rtfd() if has_images else None
+        pngs = self._image_pngs() if has_images else None
         self._pick = None
         self._cancel_return_hold()
         self._shut_down(True)
         self._reset_board()
         try:
             if has_images:
-                self.app.commit_palette_rich(text, rtf, target)
+                self.app.commit_palette_rich(
+                    text, rtfd, target, pngs=pngs, pid=self._target_pid
+                )
             else:
                 self.app.commit_palette(text, target)
         except Exception:
@@ -779,12 +787,15 @@ class Palette(NSObject):
         except Exception:
             logger.debug("palette: clear undo failed", exc_info=True)
 
-    def _export_rtf(self):
-        """把输入框导出成 RTF（含图片附件）。
+    def _export_rtfd(self):
+        """把输入框导出成**扁平 RTFD**（含图片附件）。
 
-        为什么是 RTF 而不是 RTFD：RTFD 是「带附件目录」的包格式，需要落盘；
-        RTF 能把图片内联进去（NSTextAttachment 的图像会转成图片段），
-        目标应用拿到一种剪贴板类型就能还原图文。
+        为什么不是 RTF：`NSTextAttachment` 的图不是内联在图元里的，
+        AppKit 会把它写成 RTFD 包（`TXT.rtf` + `Attachment.png`），
+        `RTFDFromRange:` 返回的就是这个包的扁平字节流。
+        早先把它当 `public.rtf` 写进剪贴板，目标应用按 RTF 解析，
+        里面只有一个指向包内文件的 `\\NeXTGraphic`，图自然出不来。
+        正确的类型是 `com.apple.flat-rtfd`。
         """
         if self.slip is None:
             return None
@@ -797,8 +808,48 @@ class Palette(NSObject):
             )
             return bytes(data) if data else None
         except Exception:
-            logger.exception("palette: 导出 RTF 失败")
+            logger.exception("palette: 导出 RTFD 失败")
             return None
+
+    def _attachment_spans(self):
+        """当前还在输入框里的附件：[(attachment, location, length)]。"""
+        out = []
+        if self.slip is None:
+            return out
+        try:
+            storage = self.slip.textStorage()
+            length = int(storage.length())
+            index = 0
+            while index < length:
+                result = storage.attribute_atIndex_effectiveRange_(
+                    "NSAttachment", index, None
+                )
+                value = result[0] if result else None
+                effective = result[1] if result and len(result) > 1 else None
+                if value is not None:
+                    span = int(effective[1]) if effective else 0
+                    out.append((value, int(effective[0]) if effective else index, span))
+                    index += max(1, span)
+                else:
+                    index += 1
+        except Exception:
+            logger.debug("palette: 扫描附件失败", exc_info=True)
+        return out
+
+    def _image_pngs(self):
+        """输入框里现存的图片的原始 PNG 字节，按出现顺序。
+
+        为什么要原始字节：RTFD 只对认富文本的目标有用。聊天窗口、图片框
+        这类目标只认 `public.png` / TIFF，必须同时写一份图片类型。
+        """
+        spans = self._attachment_spans()
+        out = []
+        for item in self._images:
+            for attachment, _loc, _length in spans:
+                if attachment is item["attachment"]:
+                    out.append(item["png"])
+                    break
+        return out
 
 
     def _insert_text(self, text):
@@ -880,6 +931,9 @@ class Palette(NSObject):
             end = int(storage.length())
             if not _apply_edit(self, (end, 0), piece):
                 return False
+            self._images.append(
+                {"attachment": attachment, "png": bytes(png), "added": time.monotonic()}
+            )
             self.slip.setSelectedRange_((int(storage.length()), 0))
             return True
         except Exception:
