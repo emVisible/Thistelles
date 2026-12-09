@@ -200,6 +200,38 @@ class UndoRedo(unittest.TestCase):
         self._cmd_z(p)
         self.assertEqual(p._plain(), "", "送出后的撤销栈必须清空")
 
+    def test_manually_deleted_image_can_be_undone(self):
+        class Sender:
+            def tag(self):
+                return 0
+
+        p = self._panel()
+        p._insert_image(_png())
+        _settle()
+        p.deleteImage_(Sender())
+        _settle()
+        self.assertEqual(p.attachment_count(), 0)
+        p.slip.undoManager().undo()
+        _settle()
+        self.assertEqual(p.attachment_count(), 1, "右键删除是人的动作，必须能撤销")
+
+    def test_auto_expiry_can_be_undone(self):
+        """超时清理走的是普通可撤销编辑。
+
+        不能绕过撤销登记：撤销栈里已有按旧位置记账的记录，
+        绕过之后下一次 ⌘Z 会改到已经变短的正文上（实测抛 NSRangeException）。
+        拿回来的图算重新计时。
+        """
+        p = self._panel()
+        p._insert_image(_png())
+        _settle()
+        p._images[-1]["added"] -= 61
+        self.assertEqual(p.expire_images(), 1)
+        _settle()
+        p.slip.undoManager().undo()
+        _settle()
+        self.assertEqual(p.attachment_count(), 1, "⌘Z 要能把刚过期的图拿回来")
+
 
 if __name__ == "__main__":
     unittest.main()

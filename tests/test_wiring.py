@@ -144,6 +144,7 @@ class ApplyConfigWiringTest(unittest.TestCase):
             "auto_stop_silence_s",  # 消费点: main._poll_amplitude
             "max_record_s",       # 消费点: main._poll_amplitude
             "app_routes",         # 消费点: main._output_text -> config.route_for
+            "palette_image_ttl_s",  # 消费点: palette.Palette.image_ttl_seconds
             # 消费点: thistelles/paths.py root() 每次读它。不注册期副作用——
             # 改目录后下一次写文件就生效，不需要重启。
             "data_dir",

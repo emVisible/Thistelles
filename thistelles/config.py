@@ -33,6 +33,9 @@ DEFAULTS = {
     "mode": "base",
     "output_mode": "paste",
     "paste_delay_ms": 120,
+    # 输入框里图片的存活秒数；0 = 不自动消失。
+    # 截图常是「临时看一眼」，放久了容易和后面的内容一起被误送出。
+    "palette_image_ttl_s": 60,
     "hotkey_mode": "toggle",
     "auto_stop_silence_s": 0,
     "max_record_s": 600,

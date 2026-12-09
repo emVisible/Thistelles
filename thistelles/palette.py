@@ -427,6 +427,61 @@ class SlipText(NSTextView):
             return
         objc.super(SlipText, self).mouseDown_(event)
 
+    def rightMouseDown_(self, event):
+        """在图片上按右键：复制 / 删除。
+
+        图片没有别的交互入口（不像 tag 可以点开预览），右键菜单是它
+        唯一的操作面。命中不到图就交回 NSTextView。
+        """
+        owner = self.palette
+        image = self._attachment_at_event(event)
+        if owner is not None and image is not None:
+            owner.show_image_menu(image, event)
+            return
+        objc.super(SlipText, self).rightMouseDown_(event)
+
+    def _char_index_at_event(self, event):
+        """窗口坐标 → 字符位置。拿不到返回 None。
+
+        `characterIndexForPoint...` 在 PyObjC 里返回 **(index, fraction)**
+        元组，不是单个整数。早先直接拿它和整数比大小，每次都抛
+        TypeError，于是点击、右键全部失效。
+        """
+        storage = self.textStorage()
+        layout = self.layoutManager()
+        container = self.textContainer()
+        if storage is None or layout is None or container is None:
+            return None
+        try:
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            origin = self.textContainerOrigin()
+            in_container = (
+                point.x - origin.x - float(container.lineFragmentPadding()),
+                point.y - origin.y,
+            )
+            result = layout.characterIndexForPoint_inTextContainer_fractionOfDistanceBetweenInsertionPoints_(
+                in_container, container, None
+            )
+            index = int(result[0]) if isinstance(result, tuple) else int(result)
+        except Exception:
+            return None
+        if not (0 <= index < int(storage.length())):
+            return None
+        return index
+
+    def _attachment_at_event(self, event):
+        """事件位置的图片附件；没命中返回 None。"""
+        index = self._char_index_at_event(event)
+        if index is None:
+            return None
+        try:
+            value, _ = self.textStorage().attribute_atIndex_effectiveRange_(
+                "NSAttachment", index, None
+            )
+        except Exception:
+            return None
+        return value if value is not None else None
+
     def _tag_at_event(self, event):
         """屏幕坐标 → 字符位置 → 该位置的 tag 名字。没命中返回 None。"""
         storage = self.textStorage()
@@ -633,6 +688,9 @@ class Palette(NSObject):
             self._build()
         self._refresh_header()
         self._refresh_rows()
+        # 面板关着的这段时间计时器被取消了，这里补一次「按年龄清理」：
+        # 不然关掉两分钟再打开，过期的截图还挂在那里。
+        self.expire_images()
         self._open = True
         self.app._slip_open = True
         # 全局热键唤出时，这一拍应用往往还没激活，makeKey 会被丢掉。
@@ -706,6 +764,7 @@ class Palette(NSObject):
         self._editing_token = None
         self.close_tag_preview()
         self._cancel_return_hold()
+        self._cancel_image_expiry()
         self.app._slip_open = False
         if restore and was:
             self._activate_target()
@@ -934,6 +993,7 @@ class Palette(NSObject):
             self._images.append(
                 {"attachment": attachment, "png": bytes(png), "added": time.monotonic()}
             )
+            self._schedule_image_expiry()
             self.slip.setSelectedRange_((int(storage.length()), 0))
             return True
         except Exception:
@@ -944,30 +1004,181 @@ class Palette(NSObject):
         """输入框里有几张图。导出与投递时用来判断要不要走富文本路径。"""
         if self.slip is None:
             return 0
+        return len(self._attachment_spans())
+
+    # ── 图片：右键复制 / 删除 / 自动消失 ──────────────────────
+
+    def _image_record(self, tag):
         try:
-            storage = self.slip.textStorage()
-            length = storage.length()
-            total = 0
-            index = 0
-            while index < length:
-                result = storage.attribute_atIndex_effectiveRange_(
-                    "NSAttachment", index, None
-                )
-                # PyObjC 返回的是 (value, NSRange) 元组，不是单个值。
-                # 早期写成 `value, effective = ...` 也行，但那要求长度恰好为 2；
-                # 用下标更稳，也更能容忍 None。
-                value = result[0] if result else None
-                effective = result[1] if result and len(result) > 1 else None
-                if value is not None:
-                    total += 1
-                    # 跳过整个附件的范围，避免同一张图被数多次
-                    end = int(effective[1]) if effective else index + 1
-                    index = max(index + 1, end)
-                else:
-                    index += 1
-            return total
+            index = int(tag)
+        except (TypeError, ValueError):
+            return None
+        if 0 <= index < len(self._images):
+            return self._images[index]
+        return None
+
+    def _image_index(self, attachment):
+        for index, item in enumerate(self._images):
+            if item["attachment"] is attachment:
+                return index
+        return -1
+
+    def _live_span(self, attachment):
+        """附件现在在正文里的位置；已经被删掉返回 None。"""
+        for att, loc, length in self._attachment_spans():
+            if att is attachment:
+                return (loc, length)
+        return None
+
+    def show_image_menu(self, attachment, event):
+        """图片右键菜单：复制到剪贴板 / 删除。"""
+        index = self._image_index(attachment)
+        if index < 0:
+            return
+        menu = self._build_image_menu(index)
+        if menu is None:
+            return
+        try:
+            from AppKit import NSMenu
+
+            if self.slip is not None:
+                NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self.slip)
         except Exception:
+            logger.debug("palette: 图片菜单失败", exc_info=True)
+
+    def _build_image_menu(self, index):
+        """菜单单独构造，测试不用真的弹出它。"""
+        try:
+            from AppKit import NSMenu, NSMenuItem
+
+            menu = NSMenu.alloc().init()
+            copy = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                self.app._tr("palette_image_copy"), "copyImage:", ""
+            )
+            copy.setTarget_(self)
+            copy.setTag_(index)
+            menu.addItem_(copy)
+            delete = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                self.app._tr("palette_image_delete"), "deleteImage:", ""
+            )
+            delete.setTarget_(self)
+            delete.setTag_(index)
+            menu.addItem_(delete)
+            return menu
+        except Exception:
+            logger.debug("palette: 图片菜单构造失败", exc_info=True)
+            return None
+
+    def copyImage_(self, sender):
+        """右键「复制图片」：把原始 PNG 放进剪贴板。"""
+        item = self._image_record(sender.tag() if sender is not None else None)
+        if item is None:
+            return
+        if _write_image_png(item["png"]):
+            self._hint = self.app._tr("palette_image_copied")
+        else:
+            self._hint = self.app._tr("notify_insert_failed")
+        self._refresh_header()
+
+    def deleteImage_(self, sender):
+        """右键「删除图片」：可撤销的一次编辑。"""
+        item = self._image_record(sender.tag() if sender is not None else None)
+        if item is None:
+            return
+        span = self._live_span(item["attachment"])
+        if span is None:
+            return
+        if self._remove_image_at(span):
+            self._hint = self.app._tr("palette_image_deleted")
+            self._refresh_rows()
+
+    def _remove_image_at(self, span):
+        """删掉一张图，连同插入时补的那个换行。"""
+        slip = self.slip
+        if slip is None:
+            return False
+        loc = max(0, int(span[0]))
+        length = max(1, int(span[1]))
+        try:
+            storage = slip.textStorage()
+            text = str(storage.string() or "")
+            if loc + length < len(text) and text[loc + length] == "\n":
+                length += 1
+        except Exception:
+            logger.debug("palette: measure image span failed", exc_info=True)
+        return _apply_edit(self, (loc, length), "")
+
+    def image_ttl_seconds(self) -> float:
+        """图片自动消失的秒数；0 表示不自动消失。"""
+        try:
+            ttl = float(self.app.config_get("palette_image_ttl_s", 60))
+        except (TypeError, ValueError):
+            ttl = 60.0
+        return max(0.0, ttl)
+
+    def expire_images(self, now=None):
+        """移除超过 TTL 的图片，返回移除张数。
+
+        为什么走**普通可撤销编辑**：绕过撤销登记直接改正文，看起来更「干净」，
+        但 AppKit 的撤销栈是按编辑位置记账的——后面一次 ⌘Z 会按旧位置
+        去改已经变短的正文，直接抛 NSRangeException（实测会崩）。所以清理
+        必须和别的编辑一样登记。代价是 ⌘Z 能把刚过期的图拿回来；我认为
+        那反而是个逃生口：手滑关早了还能救。拿回来的图按「重新计时」处理
+        （`added` 归到现在），不会立刻又被删。
+        """
+        ttl = self.image_ttl_seconds()
+        if ttl <= 0:
             return 0
+        moment = time.monotonic() if now is None else float(now)
+        spans = self._attachment_spans()
+        targets = []
+        for item in self._images:
+            try:
+                age = moment - float(item["added"])
+            except (TypeError, ValueError):
+                continue
+            if age < ttl:
+                continue
+            for attachment, loc, length in spans:
+                if attachment is item["attachment"]:
+                    targets.append((loc, length, item))
+                    break
+        if not targets:
+            return 0
+        self._mute = True
+        try:
+            for loc, length, item in sorted(targets, key=lambda t: -t[0]):
+                if self._remove_image_at((loc, length)):
+                    item["added"] = moment
+        finally:
+            self._mute = False
+        self._hint = self.app._tr("palette_image_expired").format(int(ttl))
+        self._refresh_rows()
+        self._schedule_image_expiry()
+        return len(targets)
+
+    def _schedule_image_expiry(self):
+        ttl = self.image_ttl_seconds()
+        if ttl <= 0:
+            return
+        self._cancel_image_expiry()
+        self.performSelector_withObject_afterDelay_("expireImages", None, ttl + 0.2)
+
+    def _cancel_image_expiry(self):
+        try:
+            NSObject.cancelPreviousPerformRequestsWithTarget_selector_object_(
+                self, "expireImages", None
+            )
+        except Exception:
+            logger.debug("palette: cancel image expiry failed", exc_info=True)
+
+    def expireImages(self):
+        try:
+            self.expire_images()
+        except Exception:
+            logger.exception("palette: 图片自动消失失败")
+
+    expireImages = objc.selector(expireImages, signature=b"v@:")
 
     def _pulse_amp(self, amplitude, elapsed):
         waveform.drive(self.thorn, amplitude, elapsed or "")
@@ -2545,13 +2756,32 @@ def _label(text, x, y, width, color, size, align):
     return label
 
 
+def _write_image_png(png):
+    """把一张 PNG 放进剪贴板。右键「复制图片」用。"""
+    if not png:
+        return False
+    try:
+        from AppKit import NSPasteboard, NSPasteboardTypePNG
+        from Foundation import NSData
+
+        data = NSData.dataWithBytes_length_(png, len(png))
+        board = NSPasteboard.generalPasteboard()
+        board.clearContents()
+        board.declareTypes_owner_([NSPasteboardTypePNG], None)
+        return bool(board.setData_forType_(data, NSPasteboardTypePNG))
+    except Exception:
+        logger.exception("palette: 复制图片失败")
+        return False
+
+
 def _apply_edit(owner, span, piece):
     """在面板输入框里做一次**可撤销**的替换。piece 是 str 或 NSAttributedString。
 
     为什么所有程序化编辑都要走这里：NSTextView 的撤销登记挂在
     `shouldChangeTextInRange:replacementString:` 上，直接改 textStorage
-    不经过它，⌘Z 就撤不掉。早先片段展开、插入图片、接受补全各写各的，
-    全都绕过了这一层（所以那时「没有撤销」）。
+    不经过它，⌘Z 就撤不掉；更糟的是，撤销栈里的旧记录仍按旧位置记账，
+    下一次 ⌘Z 会改到已经变短的正文上，直接抛 NSRangeException。
+    早先片段展开、插入图片、接受补全各写各的，全都绕过了这一层。
 
     放在模块级而不是 Palette 的方法里：PyObjC 会把下划线开头、不含其它
     下划线的名字当成 0 参数 selector，带参数的会直接让类体处理失败。

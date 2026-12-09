@@ -207,3 +207,108 @@ class PaletteImageTest(unittest.TestCase):
         p.restore_after_capture()
         # 状态自洽即可，不崩就是对的
         self.assertTrue(p.is_open())
+
+    # ── 右键菜单与自动消失 ──────────────────────────────────
+
+    def _sender(self, index):
+        class Sender:
+            def tag(self):
+                return index
+
+        return Sender()
+
+    def test_image_menu_has_copy_and_delete(self):
+        p, _ = self._panel()
+        p._insert_image(_png())
+        menu = p._build_image_menu(0)
+        titles = [item.title() for item in menu.itemArray()]
+        self.assertEqual(titles, ["palette_image_copy", "palette_image_delete"])
+        actions = [str(item.action()) for item in menu.itemArray()]
+        self.assertEqual(actions, ["copyImage:", "deleteImage:"])
+
+    def test_copy_image_writes_png(self):
+        from unittest import mock
+
+        from thistelles import palette as palette_mod
+
+        p, _ = self._panel()
+        p._insert_image(_png())
+        writes = []
+        with mock.patch.object(
+            palette_mod, "_write_image_png",
+            side_effect=lambda data: writes.append(data) or True,
+        ):
+            p.copyImage_(self._sender(0))
+        self.assertEqual(len(writes), 1)
+        self.assertTrue(writes[0].startswith(b"\x89PNG"))
+        self.assertEqual(p._hint, "palette_image_copied")
+
+    def test_delete_image_removes_it(self):
+        p, _ = self._panel()
+        p._insert_image(_png())
+        self.assertEqual(p.attachment_count(), 1)
+        p.deleteImage_(self._sender(0))
+        self.assertEqual(p.attachment_count(), 0)
+        self.assertEqual(p._hint, "palette_image_deleted")
+
+    def test_fresh_image_survives_expiry(self):
+        p, _ = self._panel()
+        p._insert_image(_png())
+        self.assertEqual(p.expire_images(), 0)
+        self.assertEqual(p.attachment_count(), 1)
+
+    def test_old_image_disappears(self):
+        p, _ = self._panel()
+        p._insert_image(_png())
+        p._images[-1]["added"] -= 61
+        self.assertEqual(p.expire_images(), 1)
+        self.assertEqual(p.attachment_count(), 0, "过期的图必须真的从正文里删掉")
+        self.assertEqual(p._hint, "palette_image_expired")
+
+    def test_ttl_zero_keeps_images(self):
+        p, _ = self._panel()
+        p._insert_image(_png())
+        p._images[-1]["added"] -= 10000
+        p.image_ttl_seconds = lambda: 0
+        self.assertEqual(p.expire_images(), 0)
+        self.assertEqual(p.attachment_count(), 1)
+
+    def test_expiry_removes_only_the_old_image(self):
+        p, _ = self._panel()
+        p._insert_image(_png())
+        p._insert_image(_png(color=(0.2, 0.7, 0.9)))
+        p._images[0]["added"] -= 61
+        self.assertEqual(p.expire_images(), 1)
+        self.assertEqual(p.attachment_count(), 1)
+
+    def test_right_click_finds_image_under_pointer(self):
+        from AppKit import NSEvent, NSEventTypeRightMouseDown
+
+        p, _ = self._panel()
+        p._insert_image(_png())
+        slip = p.slip
+        layout = slip.layoutManager()
+        container = slip.textContainer()
+        origin = slip.textContainerOrigin()
+        pad = float(container.lineFragmentPadding())
+        glyph = layout.glyphIndexForCharacterAtIndex_(0)
+        rect = layout.boundingRectForGlyphRange_inTextContainer_((glyph, 1), container)
+        point = (
+            origin.x + pad + rect.origin.x + 2,
+            origin.y + rect.origin.y + rect.size.height / 2,
+        )
+        window_point = slip.convertPoint_toView_(point, None)
+        event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+            NSEventTypeRightMouseDown,
+            window_point,
+            0,
+            0,
+            p.window.windowNumber(),
+            None,
+            1,
+            1,
+            1.0,
+        )
+        hit = slip._attachment_at_event(event)
+        self.assertIsNotNone(hit, "右键点在图上必须认出这张图")
+        self.assertIs(hit, p._images[0]["attachment"])
