@@ -258,6 +258,13 @@ class SlipText(NSTextView):
     TT_TAG_NAME = "TTTagName"
 
     def shouldChangeTextInRange_replacementString_(self, rng, replacement):
+        """骨架守卫 + 交给 NSTextView 的原始实现。
+
+        **必须调 super**：NSTextView 正是在这个方法里登记撤销的
+        （一次编辑一组，连续键入由它自己合并）。早先只做守卫、
+        直接 return True，整条撤销链就此断开——⌘Z 永远无事发生，
+        主人看到的「聚合 input 没有撤销」就是这么来的。
+        """
         storage = self.textStorage()
         if storage is None:
             return True
@@ -277,7 +284,9 @@ class SlipText(NSTextView):
                     if owner is not None:
                         owner.flash_skeleton_guard()
                     return False
-        return True
+        return objc.super(
+            SlipText, self
+        ).shouldChangeTextInRange_replacementString_(rng, replacement)
 
     def drawRect_(self, rect):
         """绘制入口。
@@ -502,7 +511,20 @@ class SlipText(NSTextView):
                 return False
             method(None)
             return True
-        # undo:/redo: 由响应链上的 NSWindow 实现，走标准的响应链派发。
+        if action in ("undo", "redo"):
+            # 直接问自文本视图的 undoManager。不靠响应链找 `undo:`：
+            # 菜单栏应用没有编辑菜单，响应链上谁接这个动作取决于
+            # AppKit 版本，接不住时表现是「按了没反应」，很难查。
+            manager = self.undoManager()
+            if manager is None:
+                return False
+            if action == "undo" and not manager.canUndo():
+                return True          # 没有可撤的，也算认领：别让它继续下传
+            if action == "redo" and not manager.canRedo():
+                return True
+            getattr(manager, action)()
+            return True
+        # 其余编辑动作（剪切等之外的少数）仍走标准的响应链派发。
         return bool(self.tryToPerform_with_(action + ":", None))
 
 
@@ -722,7 +744,7 @@ class Palette(NSObject):
         self._pick = None
         self._cancel_return_hold()
         self._shut_down(True)
-        self._set_text("")
+        self._reset_board()
         try:
             if has_images:
                 self.app.commit_palette_rich(text, rtf, target)
@@ -730,6 +752,32 @@ class Palette(NSObject):
                 self.app.commit_palette(text, target)
         except Exception:
             logger.exception("palette: commit failed")
+
+    def _reset_board(self):
+        """送出后清空正文，并丢掉撤销栈。
+
+        为什么连撤销栈一起清：面板是复用的，送出后重开还是同一个
+        NSTextView。留着上一条的撤销记录，重开后 ⌘Z 会把刚送出去
+        的话倒回输入框，再按一次回车就送出第二遍——这不是撤销，
+        是把旧内容倒车。
+        """
+        if self.slip is None:
+            return
+        self._mute = True
+        try:
+            self.slip.setString_("")
+            self.slip.setTypingAttributes_(self._typing)
+        finally:
+            self._mute = False
+        self._drop_undo()
+
+    def _drop_undo(self):
+        try:
+            manager = self.slip.undoManager() if self.slip is not None else None
+            if manager is not None:
+                manager.removeAllActions()
+        except Exception:
+            logger.debug("palette: clear undo failed", exc_info=True)
 
     def _export_rtf(self):
         """把输入框导出成 RTF（含图片附件）。
@@ -782,8 +830,8 @@ class Palette(NSObject):
             if piece is None:
                 return
             end = int(storage.length())
-            self.slip.setSelectedRange_((end, 0))
-            storage.appendAttributedString_(piece)
+            if not _apply_edit(self, (end, 0), piece):
+                return
             self.slip.setSelectedRange_((int(storage.length()), 0))
         except Exception:
             logger.exception("palette: 追加文字失败")
@@ -819,15 +867,20 @@ class Palette(NSObject):
             attachment = NSTextAttachment.alloc().init()
             attachment.setImage_(image)
             attr = NSAttributedString.attributedStringWithAttachment_(attachment)
-
-            storage = self.slip.textStorage()
-            end = storage.length()
-            self.slip.setSelectedRange_((end, 0))
-            storage.appendAttributedString_(attr)
             # 图后面补一个换行，方便接着打字
             newline = NSAttributedString.alloc().initWithString_("\n")
             if newline is not None:
-                storage.appendAttributedString_(newline)
+                piece = NSMutableAttributedString.alloc().init()
+                piece.appendAttributedString_(attr)
+                piece.appendAttributedString_(newline)
+            else:
+                piece = attr
+
+            storage = self.slip.textStorage()
+            end = int(storage.length())
+            if not _apply_edit(self, (end, 0), piece):
+                return False
+            self.slip.setSelectedRange_((int(storage.length()), 0))
             return True
         except Exception:
             logger.exception("palette: 插入图片失败")
@@ -1020,13 +1073,27 @@ class Palette(NSObject):
         self._refresh_rows()
 
     def _delete_span(self):
-        """⌥⌫：按「词或字」删一段。只处理光标在末尾的情形。"""
-        plain = self._plain()
-        span = tok.delete_span(plain)
-        if not span:
+        """⌥⌫：在光标处按「词或字」删一段。
+
+        早先这里只算文末：`tok.delete_span(全文)` 然后整段重写。
+        光标在中间时，删掉的是**全文最后那一截**，光标位置的字原地不动——
+        看着像「按了没反应」，接着再打字才发现别处少了一段。
+        现在按光标切分：`tok.delete_span(光标前的正文)` 给出该删几个字。
+        """
+        slip = self.slip
+        if slip is None:
             return False
-        self._set_text(plain[: len(plain) - span])
-        return True
+        span = slip.selectedRange()
+        cursor = int(span[0])
+        selected = int(span[1])
+        plain = self._plain()
+        if selected > 0:
+            # 有选区就删选区，和系统行为一致
+            return _apply_edit(self, (cursor, selected), "")
+        span = tok.delete_span(plain, cursor)
+        if not span or cursor <= 0:
+            return False
+        return _apply_edit(self, (max(0, cursor - span), min(span, cursor)), "")
 
     def _nav_enter(self):
         """↓ 进入候选选择：高亮落到第一条。"""
@@ -1093,10 +1160,9 @@ class Palette(NSObject):
 
         self._mute = True
         try:
-            slip.setString_("")
-            storage.appendAttributedString_(
-                NSMutableAttributedString.alloc().initWithString_(body)
-            )
+            self._strip_skeleton()
+            if not _apply_edit(self, (0, int(storage.length())), body):
+                return False
             if int(storage.length()) > 0:
                 storage.setAttributes_range_(self._typing, (0, int(storage.length())))
                 for start, end in spans:
@@ -1104,7 +1170,6 @@ class Palette(NSObject):
                         SlipText.TT_SKELETON, True, (start, max(0, end - start))
                     )
             slip.setTypingAttributes_(self._typing)
-            slip.didChangeText()
         finally:
             self._mute = False
 
@@ -1140,9 +1205,9 @@ class Palette(NSObject):
             if storage is not None:
                 self._mute = True
                 try:
-                    slip.setString_("")
+                    self._strip_skeleton()
+                    _apply_edit(self, (0, int(storage.length())), "")
                     slip.setTypingAttributes_(self._typing)
-                    slip.didChangeText()
                 finally:
                     self._mute = False
             slip.setSelectedRange_((0, 0))
@@ -1534,6 +1599,27 @@ class Palette(NSObject):
         self._hint = self.app._tr("palette_template_locked")
         self._refresh_header()
 
+    def _strip_skeleton(self):
+        """去掉全部骨架标记。
+
+        模板的「整段换掉」（进入/退出模板）要绕开骨架守卫，否则
+        `shouldChangeTextInRange` 会把这次替换当成「人在删固定文字」拦下，
+        退出模板时正文清不掉。守卫防的是用户误删，不是我们自己的整段替换。
+        """
+        slip = self.slip
+        if slip is None:
+            return
+        storage = slip.textStorage()
+        if storage is None:
+            return
+        n = int(storage.length())
+        if n <= 0:
+            return
+        try:
+            storage.removeAttribute_range_(SlipText.TT_SKELETON, (0, n))
+        except Exception:
+            logger.debug("palette: strip skeleton failed", exc_info=True)
+
     def returnReleased(self):
         """回车抬起：撤掉计时，不补送。"""
         self._cancel_return_hold()
@@ -1565,9 +1651,32 @@ class Palette(NSObject):
         # 拼音上屏前先别刷新。中途改列表会让正文跟着跳。
         if self.slip is not None and self.slip.hasMarkedText():
             return
+        self._break_undo_at_word()
         self._pick = None
         self._hint = ""
         self._refresh_rows()
+
+    def _break_undo_at_word(self):
+        """在词与词之间断开撤销合并。
+
+        NSTextView 自带的合并会把一整段连续输入并成一步——写十句，
+        ⌘Z 一次退回刚呼出面板时。在空格、换行之后断开，一步只退一个词，
+        这是 VS Code 的手感。断开动作放在「已经落下一个空白」之后，
+        所以那一步撤回的是整个上一个词（含它后面的空格）。
+        """
+        slip = self.slip
+        if slip is None:
+            return
+        try:
+            span = slip.selectedRange()
+            if int(span[1]) != 0:
+                return
+            pos = int(span[0])
+            text = str(slip.string() or "")
+            if 0 < pos <= len(text) and text[pos - 1].isspace():
+                slip.breakUndoCoalescing()
+        except Exception:
+            logger.debug("palette: undo break failed", exc_info=True)
 
     def textStorage_didProcessEditing_range_changeInLength_(
         self, storage, edit_type, edited_range, change_in_length
@@ -1839,14 +1948,18 @@ class Palette(NSObject):
         if self.slip is None:
             return
         self._hint = ""
+        storage = self.slip.textStorage()
+        if storage is None:
+            return
         self._mute = True
         try:
-            self.slip.setString_(text or "")
-            storage = self.slip.textStorage()
-            if storage is not None and int(storage.length()) > 0:
-                storage.setAttributes_range_(self._typing, (0, int(storage.length())))
+            n = int(storage.length())
+            if not _apply_edit(self, (0, n), text or ""):
+                return
+            n = int(storage.length())
+            if n > 0:
+                storage.setAttributes_range_(self._typing, (0, n))
             self.slip.setTypingAttributes_(self._typing)
-            n = int(storage.length()) if storage is not None else 0
             self.slip.setSelectedRange_((n, 0))
             self.slip.scrollRangeToVisible_((n, 0))
         finally:
@@ -2080,22 +2193,18 @@ class Palette(NSObject):
             sel = slip.selectedRange()
             span = (int(sel[0]), int(sel[1]))
 
-        if not slip.shouldChangeTextInRange_replacementString_(span, text):
-            return
         self._mute = True
         try:
+            if not _apply_edit(self, span, text):
+                return
             storage = slip.textStorage()
             if storage is not None:
-                storage.replaceCharactersInRange_withString_(span, text)
                 start = int(span[0])
                 length = len(text)
                 if length > 0:
                     storage.setAttributes_range_(self._typing, (start, length))
-            slip.setTypingAttributes_(self._typing)
-            slip.didChangeText()
-            end = int(span[0]) + len(text)
-            slip.setSelectedRange_((end, 0))
-            slip.scrollRangeToVisible_((end, 0))
+            slip.setSelectedRange_((int(span[0]) + len(text), 0))
+            slip.scrollRangeToVisible_((int(span[0]) + len(text), 0))
         finally:
             self._mute = False
         self._pick = None
@@ -2130,13 +2239,12 @@ class Palette(NSObject):
             sel = slip.selectedRange()
             span = (int(sel[0]), int(sel[1]))
 
-        if not slip.shouldChangeTextInRange_replacementString_(span, text):
-            return
         self._mute = True
         try:
+            if not _apply_edit(self, span, text):
+                return
             storage = slip.textStorage()
             if storage is not None:
-                storage.replaceCharactersInRange_withString_(span, text)
                 start = int(span[0])
                 length = len(text)
                 if length > 0:
@@ -2148,11 +2256,8 @@ class Palette(NSObject):
                         storage.addAttribute_value_range_(
                             SlipText.TT_TAG_NAME, str(token), (start, length)
                         )
-            slip.setTypingAttributes_(self._typing)
-            slip.didChangeText()
-            end = int(span[0]) + len(text)
-            slip.setSelectedRange_((end, 0))
-            slip.scrollRangeToVisible_((end, 0))
+            slip.setSelectedRange_((int(span[0]) + len(text), 0))
+            slip.scrollRangeToVisible_((int(span[0]) + len(text), 0))
         finally:
             self._mute = False
         self._pick = None
@@ -2384,6 +2489,44 @@ def _label(text, x, y, width, color, size, align):
     label.setFont_(NSFont.systemFontOfSize_(size))
     label.setAlignment_(align)
     return label
+
+
+def _apply_edit(owner, span, piece):
+    """在面板输入框里做一次**可撤销**的替换。piece 是 str 或 NSAttributedString。
+
+    为什么所有程序化编辑都要走这里：NSTextView 的撤销登记挂在
+    `shouldChangeTextInRange:replacementString:` 上，直接改 textStorage
+    不经过它，⌘Z 就撤不掉。早先片段展开、插入图片、接受补全各写各的，
+    全都绕过了这一层（所以那时「没有撤销」）。
+
+    放在模块级而不是 Palette 的方法里：PyObjC 会把下划线开头、不含其它
+    下划线的名字当成 0 参数 selector，带参数的会直接让类体处理失败。
+
+    返回 False 表示被骨架守卫拦下（模板里的固定文字）。
+    """
+    slip = owner.slip
+    if slip is None:
+        return False
+    storage = slip.textStorage()
+    if storage is None:
+        return False
+    text = piece.string() if hasattr(piece, "string") else str(piece or "")
+    if not slip.shouldChangeTextInRange_replacementString_(span, text):
+        return False
+    # 断开上一条连续键入的合并：程序化编辑应当自成一步。
+    try:
+        slip.breakUndoCoalescing()
+    except Exception:
+        logger.debug("palette: break undo failed", exc_info=True)
+    try:
+        if isinstance(piece, str):
+            storage.replaceCharactersInRange_withString_(span, text)
+        else:
+            storage.replaceCharactersInRange_withAttributedString_(span, piece)
+    finally:
+        slip.setTypingAttributes_(owner._typing)
+    slip.didChangeText()
+    return True
 
 
 def _slot_index_at(slots, offset: int, total: int = 0):
