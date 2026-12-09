@@ -36,6 +36,9 @@ DEFAULTS = {
     # 输入框里图片的存活秒数；0 = 不自动消失。
     # 截图常是「临时看一眼」，放久了容易和后面的内容一起被误送出。
     "palette_image_ttl_s": 60,
+    # 聚合 input 的排版主题覆盖。空对象 = 用 thistelles 默认风格；
+    # 可覆盖的键与默认值见 thistelles/style.py 的 DEFAULT_THEME。
+    "palette_style": {},
     "hotkey_mode": "toggle",
     "auto_stop_silence_s": 0,
     "max_record_s": 600,

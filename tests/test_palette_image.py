@@ -171,6 +171,20 @@ class PaletteImageTest(unittest.TestCase):
         self.assertNotIn("\ufffc", text)
         self.assertEqual(text, "")
 
+    def test_export_drops_dark_theme_colors(self):
+        """导出的富文本不能带着深色主题的浅色字。
+
+        面板是深色底，正文是浅灰。原样导出再粘到白底应用里，
+        字几乎看不见。导出副本要摘掉字体/颜色/底色，只留文字与图片。
+        """
+        p, host = self._panel()
+        p._insert_image(_png())
+        p._insert_text("说明")
+        p._shut_down = lambda restore: None
+        p.send()
+        _text, rtfd = host.sent_rich
+        self.assertNotIn(b"\\red237\\green237\\blue239", rtfd, "不应导出面板的浅色字")
+
     def test_send_text_only_stays_plain(self):
         p, host = self._panel()
         p._insert_text("纯文字")

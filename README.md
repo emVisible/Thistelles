@@ -124,6 +124,30 @@ bash guide.sh                   # 交互菜单（兼作状态总览）
 | `history_limit` | `100` | 历史记录上限（置顶条目不计入裁剪） |
 | `paste_delay_ms` | `120` | 插入光标前等待目标应用就绪的毫秒数（一般无需调整） |
 | `context_prompt` | `true` | 是否把上一段转写尾部作为上下文提示注入识别（进阶） |
+| `palette_image_ttl_s` | `60` | 聚合 input 里图片自动消失的秒数，`0` 不自动消失 |
+| `palette_style` | `{}` | 聚合 input 的排版主题覆盖，见下 |
+
+### 聚合 input 的排版
+
+聚合 input 支持 Markdown 层级（标题、粗体/斜体、行内代码、代码块、列表、
+引用、链接），片段 tag、模板骨架、技能路径各有自己的颜色。默认风格参数
+集中在 `thistelles/style.py` 的 `DEFAULT_THEME`，可以在 `config.json` 里用
+`palette_style` 覆盖其中任意一项：
+
+```json
+{
+  "palette_style": {
+    "font_size": 17,
+    "paragraph_gap": 10,
+    "image_max_width": 360,
+    "image_max_height": 260,
+    "text_color": "#EDEDEF",
+    "tag_text_color": "#D7D1FA"
+  }
+}
+```
+
+写错的键或类型会被忽略，不会让面板打不开。
 
 ## 📖 自定义词典
 

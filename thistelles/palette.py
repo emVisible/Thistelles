@@ -14,10 +14,12 @@ from AppKit import (
     NSApplicationActivationPolicyAccessory,
     NSBackingStoreBuffered,
     NSBezierPath,
+    NSBoldFontMask,
     NSButton,
     NSColor,
     NSFloatingWindowLevel,
     NSFont,
+    NSFontManager,
     NSLayoutManager,
     NSMutableParagraphStyle,
     NSTextStorageEditedCharacters,
@@ -31,6 +33,7 @@ from AppKit import (
     NSImage,
     NSTextAttachment,
     NSTextView,
+    NSUnderlineStyleSingle,
     NSView,
     NSWindow,
     NSWorkspace,
@@ -47,7 +50,7 @@ from Quartz import CGColorCreateGenericRGB
 
 from . import app_icon
 from . import config as cfg
-from . import motion, pipe, snippets, tok, waveform
+from . import motion, pipe, snippets, style as style_mod, tok, waveform
 from .keymap import (
     FLAG_ALT,
     FLAG_CMD,
@@ -137,6 +140,20 @@ def _own_bundle() -> str:
 
 def _rgba(r, g, b, a=1.0):
     return NSColor.colorWithCalibratedRed_green_blue_alpha_(r / 255.0, g / 255.0, b / 255.0, a)
+
+
+def _color(value, alpha=1.0):
+    """`#RRGGBB` → NSColor。写错了退回白色，不让排版把面板弄挂。"""
+    try:
+        text = str(value).lstrip("#")
+        if len(text) != 6:
+            raise ValueError(value)
+        r = int(text[0:2], 16)
+        g = int(text[2:4], 16)
+        b = int(text[4:6], 16)
+    except Exception:
+        r = g = b = 0xFF
+    return _rgba(r, g, b, alpha)
 
 
 def _cg(r, g, b, a=1.0):
@@ -258,6 +275,7 @@ class SlipText(NSTextView):
     TT_SKELETON = "TTSkeleton"
     TT_TAG = "TTTag"
     TT_TAG_NAME = "TTTagName"
+    TT_SKILL = "TTSkill"
 
     def shouldChangeTextInRange_replacementString_(self, rng, replacement):
         """骨架守卫 + 交给 NSTextView 的原始实现。
@@ -388,9 +406,13 @@ class SlipText(NSTextView):
     def _paint_text(self, text, point, color):
         if not text:
             return
+        owner = self.palette
+        font = getattr(owner, "_base_font", None) or self.font()
+        if font is None:
+            font = NSFont.systemFontOfSize_(16)
         drawn = NSMutableAttributedString.alloc().initWithString_(text)
         drawn.setAttributes_range_(
-            {"NSFont": self.font() or NSFont.systemFontOfSize_(16), "NSColor": color},
+            {"NSFont": font, "NSColor": color},
             (0, len(text)),
         )
         drawn.drawAtPoint_(point)
@@ -661,23 +683,87 @@ class Palette(NSObject):
         )
         self._target = ("", "")
         self._target_pid = 0
+        self._theme = {}
         self._ink = _rgba(0xED, 0xED, 0xEF)
         self._dim = _rgba(0x8A, 0x8F, 0x98)
         self._accent = _rgba(0x9D, 0x8F, 0xF0)
         # tag 底色：比正文暗一点，能看出来是「一段被标记的东西」但不刺眼。
         self._tag_fill = _rgba(0x9D, 0x8F, 0xF0, 0.22)
         self._locking = False
-        font = NSFont.systemFontOfSize_(16)
-        # 中文行盒高 16，英文 18。混着打的时候整行会跳一下。
-        style = NSMutableParagraphStyle.alloc().init()
-        style.setMinimumLineHeight_(NSLayoutManager.alloc().init().defaultLineHeightForFont_(font))
-        self._line_style = style
+        self._load_theme()
         self._typing = {
-            "NSFont": font,
+            "NSFont": self._base_font,
             "NSColor": self._ink,
-            "NSParagraphStyle": style,
+            "NSParagraphStyle": self._base_para,
         }
         return self
+
+    def _load_theme(self):
+        """从 config 读排版主题，重建字体与颜色。
+
+        所有风格参数都在 `style.DEFAULT_THEME`，用户可用 config 的
+        `palette_style` 覆盖；这里只做「主题 → AppKit 对象」的翻译。
+        """
+        theme = style_mod.theme_from_config(self.app.config_get)
+        self._theme = theme
+        size = float(theme["font_size"])
+        self._base_font = NSFont.systemFontOfSize_(size)
+        self._mono_font = (
+            NSFont.userFixedPitchFontOfSize_(max(11.0, size - 1.0))
+            or self._base_font
+        )
+        manager = NSFontManager.sharedFontManager()
+        self._bold_font = (
+            manager.convertFont_toHaveTrait_(self._base_font, NSBoldFontMask)
+            or self._base_font
+        )
+        self._ink = _color(theme["text_color"])
+        self._dim = _color(theme["dim_color"])
+        self._accent = _color(theme["accent_color"])
+        self._heading_color = _color(theme["heading_color"])
+        self._quote_color = _color(theme["quote_color"])
+        self._code_color = _color(theme["code_color"])
+        self._code_fill = _color(theme["code_fill"])
+        self._skeleton_color = _color(theme["skeleton_color"])
+        self._tag_text_color = _color(theme["tag_text_color"])
+        self._skill_color = _color(theme["skill_color"])
+        self._tag_fill = _color(
+            theme["tag_fill"], float(theme["tag_fill_alpha"])
+        )
+        self._para_cache = {}
+        self._base_para = self._make_para(self._base_font)
+        self._line_style = self._base_para
+        if getattr(self, "_typing", None) is not None:
+            # 面板开着时改了配置，下一次 show() 会走到这里：输入属性也要跟着换。
+            self._typing = {
+                "NSFont": self._base_font,
+                "NSColor": self._ink,
+                "NSParagraphStyle": self._base_para,
+            }
+
+    def _make_para(self, font, before=0.0, after=0.0, head=0.0, first=0.0):
+        """按主题造一个段落样式。
+
+        行高用 minimumLineHeight 固定：中文字形 16pt、英文字形 18pt，
+        混着打时整行会跳一下，固定住才稳。
+
+        按参数缓存：每次按键都整段重排，同一种块样式会被反复要，
+        不缓存就是每键几十个新对象。
+        """
+        key = (id(font), float(before), float(after), float(head), float(first))
+        cached = self._para_cache.get(key)
+        if cached is not None:
+            return cached
+        style = NSMutableParagraphStyle.alloc().init()
+        base = NSLayoutManager.alloc().init().defaultLineHeightForFont_(font)
+        style.setMinimumLineHeight_(base + float(self._theme["line_gap"]))
+        style.setLineSpacing_(float(self._theme["line_gap"]))
+        style.setParagraphSpacing_(float(after))
+        style.setParagraphSpacingBefore_(float(before))
+        style.setHeadIndent_(float(head))
+        style.setFirstLineHeadIndent_(float(first))
+        self._para_cache[key] = style
+        return style
 
     def is_open(self):
         return bool(self._open)
@@ -705,12 +791,14 @@ class Palette(NSObject):
         self._template_pick = None
         self._cancel_return_hold()
         self._capture_target()
+        self._load_theme()
         self._promote()
         self._activate_self()
         if self.window is None:
             self._build()
         self._refresh_header()
         self._refresh_rows()
+        self._restyle()
         # 面板关着的这段时间计时器被取消了，这里补一次「按年龄清理」：
         # 不然关掉两分钟再打开，过期的截图还挂在那里。
         self.expire_images()
@@ -885,9 +973,14 @@ class Palette(NSObject):
             storage = self.slip.textStorage()
             if storage is None or storage.length() == 0:
                 return None
-            data = storage.RTFDFromRange_documentAttributes_(
-                (0, storage.length()), None
-            )
+            n = int(storage.length())
+            # 导出前摘掉面板自己的装饰属性（深色底上的浅色字、字号、底色）。
+            # 不摘的话，粘到白底应用里就是一串几乎看不见的浅灰字。
+            # 附件（NSAttachment）与文字本身保留。
+            copy = storage.attributedSubstringFromRange_((0, n)).mutableCopy()
+            for attribute in self._MANAGED_ATTRS:
+                copy.removeAttribute_range_(attribute, (0, n))
+            data = copy.RTFDFromRange_documentAttributes_((0, n), None)
             return bytes(data) if data else None
         except Exception:
             logger.exception("palette: 导出 RTFD 失败")
@@ -991,10 +1084,15 @@ class Palette(NSObject):
             size = image.size()
             if size.width <= 0 or size.height <= 0:
                 return False
-            # 大图缩到输入框宽度的八成，否则一张 4K 截图会把面板撑爆
-            max_w = max(120.0, self.slip.bounds().size.width * 0.8)
-            if size.width > max_w:
-                scale = max_w / size.width
+            # 图片默认收小：整屏截图按原尺寸会把面板撑爆，也不方便和文字
+            # 一起扫。上限来自主题（默认 420×320），再被输入框宽度压一道。
+            max_w = min(
+                float(self._theme["image_max_width"]),
+                max(120.0, float(self.slip.bounds().size.width) - 24.0),
+            )
+            max_h = float(self._theme["image_max_height"])
+            scale = min(1.0, max_w / size.width, max_h / size.height)
+            if scale < 1.0:
                 image.setSize_((size.width * scale, size.height * scale))
 
             attachment = NSTextAttachment.alloc().init()
@@ -1466,6 +1564,7 @@ class Palette(NSObject):
         self._slot_index = 0
         self._pick = None
         self._slot_values = {}
+        self._restyle()
         self._goto_slot(0)
         self._refresh_rows()
         self._focus_slip()
@@ -1499,6 +1598,7 @@ class Palette(NSObject):
                 finally:
                     self._mute = False
             slip.setSelectedRange_((0, 0))
+        self._restyle()
         self._refresh_rows()
         self._refresh_header()
 
@@ -1542,7 +1642,7 @@ class Palette(NSObject):
             return []
         return [int(off) for off, _name in self._slots]
 
-    def track_edit(self, location: int, removed: int, inserted: int):
+    def track_edit(self, location: int, removed: int, inserted: int, delta=None):
         """按一次编辑平移所有插值位。由 NSTextStorage 回调驱动。
 
         逐个比较，三种情况必须分开（混在一起一定算错）：
@@ -1555,13 +1655,20 @@ class Palette(NSObject):
           于是后面的同名联动永远找不到正确位置。
         - 编辑**跨越**插值位：它被抹掉，落到编辑起点
 
+        `delta` 可以直接给（`changeInLength`）。为什么需要：NSTextStorage
+        的 editedRange 会被属性修正撑大（排版每键都改属性，就会这样），
+        由范围反推的 removed/inserted 会把位移算少一个。真实位移只有
+        changeInLength 说得准。
+
         返回被编辑的那个插值位的序号（没命中返回 None）。用**旧位置**判定，
         因为调用方要靠它定位「改的是哪一处」。
         """
         if self._template is None or not self._slots:
             return None
         location = int(location)
-        delta = int(inserted) - int(removed)
+        if delta is None:
+            delta = int(inserted) - int(removed)
+        delta = int(delta)
         end_of_removal = location + int(removed)
         old = self._slots
 
@@ -1935,11 +2042,11 @@ class Palette(NSObject):
     def textDidChange_(self, _notification):
         if self._mute or self._locking:
             return
-        self._keep_line_height()
         # 拼音上屏前先别刷新。中途改列表会让正文跟着跳。
         if self.slip is not None and self.slip.hasMarkedText():
             return
         self._break_undo_at_word()
+        self._restyle()
         self._pick = None
         self._hint = ""
         self._refresh_rows()
@@ -1992,33 +2099,198 @@ class Palette(NSObject):
             delta = int(change_in_length)
             removed = max(0, new_len - delta)
             inserted = max(0, new_len - removed)
-            # 先平移位置；track_edit 直接返回被编辑的插值位**序号**
-            index = self.track_edit(loc, removed, inserted)
+            # 位移必须用 changeInLength：editedRange 会被属性修正撑大，
+            # 由它反推的 inserted - removed 会少算（排版每键都在改属性）。
+            index = self.track_edit(loc, removed, inserted, delta=delta)
             if index is not None and not self._syncing:
                 self._sync_named_slots(index)
         except Exception:
             logger.exception("palette: slot track failed")
 
-    def _keep_line_height(self):
+    # ── 排版：Markdown + 主题 ─────────────────────────────────
+
+    # 我们管理的属性：每次重排先摘掉再按扫描结果加回去。
+    # **不能碰** TTSkeleton / TTTag / TTTagName / TTSkill / NSAttachment
+    # 那几样——它们是语义标记和附件本身，摘掉会把模板守卫或图片弄丢。
+    _MANAGED_ATTRS = (
+        "NSFont",
+        "NSColor",
+        "NSParagraphStyle",
+        "NSBackgroundColor",
+        "NSUnderlineStyle",
+        "NSObliqueness",
+    )
+
+    def _restyle(self):
+        """按 Markdown 与主题重排整段正文。
+
+        只改字体/颜色/段落/底色这些**装饰属性**，不动文字与附件。
+        每次编辑后整段重排：文档只有几百字，比维护「哪一段变了」可靠，
+        也不会出现光标走到旧样式里接着打的情况。
+        """
         slip = self.slip
         if slip is None:
             return
         storage = slip.textStorage()
-        n = int(storage.length()) if storage is not None else 0
-        if n == 0:
+        if storage is None:
             return
-        want = float(self._line_style.minimumLineHeight())
-        attrs, _ = storage.attributesAtIndex_effectiveRange_(n - 1, None)
-        current = attrs.get("NSParagraphStyle") if attrs else None
-        if current is not None and float(current.minimumLineHeight()) >= want - 0.1:
-            return
+        text = str(storage.string() or "")
+        n = int(storage.length())
         self._locking = True
         try:
             storage.beginEditing()
-            storage.addAttribute_value_range_("NSParagraphStyle", self._line_style, (0, n))
-            storage.endEditing()
+            try:
+                if n > 0:
+                    for attr in self._MANAGED_ATTRS:
+                        storage.removeAttribute_range_(attr, (0, n))
+                    storage.addAttributes_range_(self._typing, (0, n))
+                    blocks, spans = style_mod.scan(text)
+                    for block in blocks:
+                        self._style_block(storage, block)
+                    for span in spans:
+                        self._style_span(storage, span)
+                    self._style_marks(storage, n)
+            finally:
+                storage.endEditing()
+        except Exception:
+            logger.exception("palette: 排版失败")
         finally:
             self._locking = False
+        slip.setTypingAttributes_(self._typing)
+        slip.setNeedsDisplay_(True)
+
+    def _style_block(self, storage, block):
+        theme = self._theme
+        size = float(theme["font_size"])
+        gap = float(theme["paragraph_gap"])
+        length = int(block.end) - int(block.start)
+        if length <= 0:
+            return
+        if block.kind == style_mod.CODE_BLOCK:
+            if int(block.level) == 1:
+                # 围栏行（```）：只做分隔提示，不铺底色。
+                attrs = {
+                    "NSFont": self._mono_font,
+                    "NSColor": self._dim,
+                    "NSParagraphStyle": self._make_para(
+                        self._mono_font, before=2, after=2, head=10, first=10
+                    ),
+                }
+            else:
+                attrs = {
+                    "NSFont": self._mono_font,
+                    "NSColor": self._code_color,
+                    "NSBackgroundColor": self._code_fill,
+                    "NSParagraphStyle": self._make_para(
+                        self._mono_font, before=2, after=2, head=10, first=10
+                    ),
+                }
+        elif block.kind == style_mod.HEADING:
+            scale = {1: 1.55, 2: 1.4, 3: 1.25, 4: 1.15, 5: 1.08, 6: 1.0}.get(
+                int(block.level), 1.0
+            )
+            font = NSFontManager.sharedFontManager().convertFont_toHaveTrait_(
+                NSFont.systemFontOfSize_(size * scale), NSBoldFontMask
+            )
+            attrs = {
+                "NSFont": font,
+                "NSColor": self._heading_color,
+                "NSParagraphStyle": self._make_para(
+                    font, before=gap, after=gap * 0.35
+                ),
+            }
+        elif block.kind == style_mod.QUOTE:
+            attrs = {
+                "NSColor": self._quote_color,
+                "NSParagraphStyle": self._make_para(
+                    self._base_font, after=gap * 0.5, head=16, first=16
+                ),
+            }
+        elif block.kind == style_mod.LIST:
+            attrs = {
+                "NSParagraphStyle": self._make_para(
+                    self._base_font, head=18, first=0
+                )
+            }
+        else:
+            return
+        storage.addAttributes_range_(attrs, (int(block.start), length))
+
+    def _font_at(self, storage, index):
+        try:
+            attrs, _ = storage.attributesAtIndex_effectiveRange_(int(index), None)
+            font = attrs.get("NSFont") if attrs else None
+        except Exception:
+            font = None
+        return font or self._base_font
+
+    def _style_span(self, storage, span):
+        length = int(span.end) - int(span.start)
+        if length <= 0:
+            return
+        rng = (int(span.start), length)
+        font = self._font_at(storage, span.start)
+        manager = NSFontManager.sharedFontManager()
+        if span.kind == style_mod.BOLD:
+            storage.addAttribute_value_range_(
+                "NSFont", manager.convertFont_toHaveTrait_(font, NSBoldFontMask), rng
+            )
+        elif span.kind == style_mod.ITALIC:
+            # 中文没有真正的斜体字形，把 PingFang 换成 italic 也还是正体。
+            # 用 NSObliqueness 合成倾斜：中英文都有同一个视觉信号。
+            storage.addAttribute_value_range_("NSObliqueness", 0.22, rng)
+        elif span.kind == style_mod.INLINE_CODE:
+            mono = NSFont.userFixedPitchFontOfSize_(font.pointSize()) or self._mono_font
+            storage.addAttributes_range_(
+                {
+                    "NSFont": mono,
+                    "NSColor": self._code_color,
+                    "NSBackgroundColor": self._code_fill,
+                },
+                rng,
+            )
+        elif span.kind == style_mod.LINK:
+            storage.addAttributes_range_(
+                {
+                    "NSColor": self._accent,
+                    "NSUnderlineStyle": NSUnderlineStyleSingle,
+                },
+                rng,
+            )
+        elif span.kind == style_mod.LINK_URL:
+            storage.addAttribute_value_range_("NSColor", self._dim, rng)
+
+    def _style_marks(self, storage, n):
+        """给语义标记上色：片段 tag、模板骨架、技能路径。
+
+        这三样和普通正文必须一眼分得开：
+        - 模板骨架：灰的，表示「这是固定内容」
+        - 片段 tag：浅紫字 + 圆角底（底色由 drawRect 单独画）
+        - 技能路径：冷色等宽，表示「这是给 agent 的指令，不是给人读的散文」
+        """
+        marks = (
+            (SlipText.TT_TAG, {"NSColor": self._tag_text_color}),
+            (SlipText.TT_SKELETON, {"NSColor": self._skeleton_color}),
+            (
+                SlipText.TT_SKILL,
+                {"NSColor": self._skill_color, "NSFont": self._mono_font},
+            ),
+        )
+        for attribute, attrs in marks:
+            index = 0
+            while index < n:
+                try:
+                    value, effective = storage.attribute_atIndex_effectiveRange_(
+                        attribute, index, None
+                    )
+                except Exception:
+                    break
+                if value:
+                    length = int(effective[1]) if effective else 1
+                    storage.addAttributes_range_(attrs, (index, max(1, length)))
+                    index += max(1, length)
+                else:
+                    index += 1
 
     def rowPressed_(self, sender):
         idx = int(sender.tag())
@@ -2252,6 +2524,7 @@ class Palette(NSObject):
             self.slip.scrollRangeToVisible_((n, 0))
         finally:
             self._mute = False
+        self._restyle()
         self._refresh_rows()
 
     def _refresh_header(self):
@@ -2491,10 +2764,15 @@ class Palette(NSObject):
                 length = len(text)
                 if length > 0:
                     storage.setAttributes_range_(self._typing, (start, length))
+                    # 技能路径单独上色：它和散文不是一回事，人一眼要能分出来
+                    storage.addAttribute_value_range_(
+                        SlipText.TT_SKILL, True, (start, length)
+                    )
             slip.setSelectedRange_((int(span[0]) + len(text), 0))
             slip.scrollRangeToVisible_((int(span[0]) + len(text), 0))
         finally:
             self._mute = False
+        self._restyle()
         self._pick = None
         self._refresh_rows()
         self._focus_slip()
@@ -2548,6 +2826,7 @@ class Palette(NSObject):
             slip.scrollRangeToVisible_((int(span[0]) + len(text), 0))
         finally:
             self._mute = False
+        self._restyle()
         self._pick = None
         self._refresh_rows()
         self._focus_slip()

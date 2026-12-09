@@ -111,6 +111,31 @@ bash guide.sh                   # interactive menu (doubles as status overview)
 | `history_limit` | `100` | History cap (pinned entries are never trimmed) |
 | `paste_delay_ms` | `120` | Delay before simulated paste so the target app settles (rarely tuned) |
 | `context_prompt` | `true` | Inject the tail of the previous transcript as recognition context (advanced) |
+| `palette_image_ttl_s` | `60` | Seconds before an image in the aggregate input disappears; `0` disables |
+| `palette_style` | `{}` | Typography overrides for the aggregate input, see below |
+
+### Aggregate input typography
+
+The aggregate input renders Markdown hierarchy (headings, bold/italic, inline
+code, code blocks, lists, quotes, links); snippet tags, template skeleton text
+and skill paths each get their own color. Defaults live in `DEFAULT_THEME` in
+`thistelles/style.py` and can be overridden per key with `palette_style` in
+`config.json`:
+
+```json
+{
+  "palette_style": {
+    "font_size": 17,
+    "paragraph_gap": 10,
+    "image_max_width": 360,
+    "image_max_height": 260,
+    "text_color": "#EDEDEF",
+    "tag_text_color": "#D7D1FA"
+  }
+}
+```
+
+Unknown keys or wrong types are ignored, never a broken panel.
 
 ### Custom Dictionary
 
