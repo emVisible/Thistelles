@@ -138,79 +138,6 @@ APP_BUNDLE = "/Applications/Thistelles.app"
 # ── 模块层构建助手（不进入 ObjC 类字典）─────────────────────────
 
 
-class _DarkCheck(NSButton):
-    """自绘复选框：14px 圆角方块 + 勾。"""
-
-    def drawRect_(self, rect):
-        from AppKit import NSBezierPath, NSColor, NSFont, NSInsetRect
-
-        on = int(self.state()) == 1
-        box = NSMakeRect(1, (self.bounds().size.height - 14) / 2, 14, 14)
-        path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(box, 4, 4)
-        if on:
-            NSColor.colorWithCalibratedRed_green_blue_alpha_(0.61, 0.56, 0.94, 1).set()
-            path.fill()
-        else:
-            NSColor.colorWithCalibratedWhite_alpha_(1, 0.10).set()
-            path.fill()
-        if on:
-            NSColor.whiteColor().set()
-            check = NSBezierPath.bezierPath()
-            check.moveToPoint_((4, 8))
-            check.lineToPoint_((7, 4))
-            check.lineToPoint_((14, 12))
-            check.setLineWidth_(1.6)
-            check.stroke()
-        title = str(self.title() or "")
-        if title:
-            NSColor.colorWithCalibratedWhite_alpha_(0.88, 1).set()
-            title.drawAtPoint_withAttributes_(
-                (20, 2), {"NSFont": NSFont.systemFontOfSize_(12)}
-            )
-
-    def mouseDown_(self, event):
-        self.setState_(0 if int(self.state()) else 1)
-        from AppKit import NSApplication
-        NSApplication.sharedApplication().sendAction_to_from_(
-            self.action(), self.target(), self
-        )
-
-
-class _DarkRadio(NSButton):
-    """自绘单选：14px 圆环 + 实心点；同 superview 内互斥。"""
-
-    def drawRect_(self, rect):
-        from AppKit import NSBezierPath, NSColor, NSFont, NSInsetRect
-
-        on = int(self.state()) == 1
-        box = NSMakeRect(1, (self.bounds().size.height - 14) / 2, 14, 14)
-        ring = NSBezierPath.bezierPathWithOvalInRect_(box)
-        ring.setLineWidth_(1.2)
-        (NSColor.colorWithCalibratedRed_green_blue_alpha_(0.61, 0.56, 0.94, 1)
-         if on else NSColor.colorWithCalibratedWhite_alpha_(1, 0.28)).set()
-        ring.stroke()
-        if on:
-            dot = NSBezierPath.bezierPathWithOvalInRect_(NSInsetRect(box, 4, 4))
-            NSColor.colorWithCalibratedRed_green_blue_alpha_(0.61, 0.56, 0.94, 1).set()
-            dot.fill()
-        title = str(self.title() or "")
-        if title:
-            NSColor.colorWithCalibratedWhite_alpha_(0.88, 1).set()
-            title.drawAtPoint_withAttributes_(
-                (20, 2), {"NSFont": NSFont.systemFontOfSize_(12)}
-            )
-
-    def mouseDown_(self, event):
-        for view in self.superview().subviews():
-            if isinstance(view, _DarkRadio):
-                view.setState_(0)
-        self.setState_(1)
-        from AppKit import NSApplication
-        NSApplication.sharedApplication().sendAction_to_from_(
-            self.action(), self.target(), self
-        )
-
-
 def _label(text):
     tf = NSTextField.labelWithString_(text)
     f = tf.frame()
@@ -497,10 +424,7 @@ class SettingsPanel(NSObject):
     def _build_window(self):
         w, h = 760, 640
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            ((120, 120), (w, h)),
-            0,  # borderless：标题栏与关闭按钮由我们自己画
-            NSBackingStoreBuffered,
-            False,
+            ((120, 120), (w, h)), 0, NSBackingStoreBuffered, False
         )
         win.setTitle_("Thistelles 设置")
         win.setOpaque_(False)
@@ -514,16 +438,12 @@ class SettingsPanel(NSObject):
         layer = root.layer()
         if layer is not None:
             layer.setBackgroundColor_(
-                NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                    0.043, 0.047, 0.054, 0.96
-                ).CGColor()
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(0.043, 0.047, 0.054, 0.96).CGColor()
             )
             layer.setCornerRadius_(14)
             layer.setMasksToBounds_(True)
             layer.setBorderWidth_(1)
-            layer.setBorderColor_(
-                NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.08).CGColor()
-            )
+            layer.setBorderColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.08).CGColor())
         win.setContentView_(root)
 
         title = NSTextField.labelWithString_("设置")
@@ -538,16 +458,11 @@ class SettingsPanel(NSObject):
         close.setFont_(NSFont.systemFontOfSize_(16))
         root.addSubview_(close)
 
-        # 左栏：分区。点击滚动到对应标题，不改变控件的绑定逻辑。
         side = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 170, h - 48))
         side.setWantsLayer_(True)
         if side.layer() is not None:
-            side.layer().setBackgroundColor_(
-                NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.025).CGColor()
-            )
+            side.layer().setBackgroundColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.025).CGColor())
         root.addSubview_(side)
-        self._section_marks = {}
-        self._section_headers = {}
         self._section_buttons = {}
         for i, name in enumerate(("常规", "输出", "模型", "权限", "关于")):
             b = NSButton.buttonWithTitle_target_action_(name, self, "sectionPressed:")
@@ -555,9 +470,7 @@ class SettingsPanel(NSObject):
             b.setBordered_(False)
             b.setAlignment_(0)
             b.setFont_(NSFont.systemFontOfSize_(13))
-            b.setContentTintColor_(
-                NSColor.colorWithCalibratedWhite_alpha_(0.55 if i else 0.92, 1.0)
-            )
+            b.setContentTintColor_(NSColor.colorWithCalibratedWhite_alpha_(0.92 if i == 0 else 0.55, 1.0))
             b.setRepresentedObject_(name)
             side.addSubview_(b)
             self._section_buttons[name] = b
@@ -582,258 +495,212 @@ class SettingsPanel(NSObject):
                 scroller.setAlphaValue_(0.45)
         except Exception:
             pass
-        content = NSView.alloc().initWithFrame_(((0, 0), (560, 1000)))
-        content.setAppearance_(
-            __import__("AppKit").NSAppearance.appearanceNamed_(
-                __import__("AppKit").NSAppearanceNameDarkAqua
-            )
-        )
-        scroll.setDocumentView_(content)
+        host = NSView.alloc().initWithFrame_(((0, 0), (560, 540)))
+        scroll.setDocumentView_(host)
         root.addSubview_(scroll)
         self._content_scroll = scroll
+        self._content_host = host
+        self._section_views = {}
 
-        state = {"y": 960}
+        self._show_section("常规")
+        return win
 
-        def mark(name):
-            # 左栏已经有分区，右栏也要有标题与间距，不能还是一条直列。
-            state["y"] -= 30
-            header = NSTextField.labelWithString_(name)
-            header.setFrame_(NSMakeRect(24, state["y"] + 8, 240, 22))
-            header.setFont_(NSFont.systemFontOfSize_weight_(13, 0.3))
-            header.setTextColor_(NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                0.61, 0.56, 0.94, 1.0
-            ))
-            content.addSubview_(header)
-            self._section_headers[name] = header
-            self._section_marks[name] = state["y"] + 24
-            state["y"] -= 8
+    # ── 分区（按需构建）──────────────────────────────────────────
 
-        def add_label_row(text):
+    def _section_frame(self):
+        return NSView.alloc().initWithFrame_(((0, 0), (560, 540)))
+
+    def _section_state(self):
+        return {"y": 480}
+
+    def _section_header(self, view, title):
+        label = NSTextField.labelWithString_(title)
+        label.setFrame_(NSMakeRect(24, 505, 300, 24))
+        label.setFont_(NSFont.systemFontOfSize_weight_(16, 0.35))
+        label.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.92, 1.0))
+        view.addSubview_(label)
+
+    def _build_general(self):
+        view = self._section_frame()
+        self._section_header(view, "常规")
+        state = self._section_state()
+        content = view
+
+        def label(text):
             lb = _label(text)
             lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7))
             content.addSubview_(lb)
 
-        def advance(step=36):
-            state["y"] -= step
-
-        def gap(step=14):
-            state["y"] -= step
-
-        mark("常规")
-        # ── 录音快捷键 ──
-        add_label_row("录音快捷键")
+        label("录音快捷键")
         self.hotkeyField = _style_hotkey_field(
-            NSTextField.textFieldWithString_(
-                symbol_for(str(self.app.config_get("hotkey", "")))
-            )
+            NSTextField.textFieldWithString_(symbol_for(str(self.app.config_get("hotkey", ""))))
         )
         self.hotkeyField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
         content.addSubview_(self.hotkeyField)
-
         self.rerecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
-        self.rerecordBtn.setTarget_(self)
-        self.rerecordBtn.setAction_("startCapture:")
+        self.rerecordBtn.setTarget_(self); self.rerecordBtn.setAction_("startCapture:")
         content.addSubview_(self.rerecordBtn)
-
         self.resetHotkeyBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
-        self.resetHotkeyBtn.setTarget_(self)
-        self.resetHotkeyBtn.setAction_("resetHotkey:")
+        self.resetHotkeyBtn.setTarget_(self); self.resetHotkeyBtn.setAction_("resetHotkey:")
         content.addSubview_(self.resetHotkeyBtn)
-        advance()
+        state["y"] -= 36
 
-        # ── 输入面板快捷键（与录音热键共用同一个 event tap）──
-        add_label_row("输入快捷键")
+        label("输入快捷键")
         self.paletteField = _style_hotkey_field(
-            NSTextField.textFieldWithString_(
-                symbol_for(str(self.app.config_get("palette_hotkey", "")))
-            )
+            NSTextField.textFieldWithString_(symbol_for(str(self.app.config_get("palette_hotkey", ""))))
         )
         self.paletteField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
         content.addSubview_(self.paletteField)
-
         self.paletteRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
-        self.paletteRecordBtn.setTarget_(self)
-        self.paletteRecordBtn.setAction_("startPaletteCapture:")
+        self.paletteRecordBtn.setTarget_(self); self.paletteRecordBtn.setAction_("startPaletteCapture:")
         content.addSubview_(self.paletteRecordBtn)
-
         self.paletteResetBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
-        self.paletteResetBtn.setTarget_(self)
-        self.paletteResetBtn.setAction_("resetPaletteHotkey:")
+        self.paletteResetBtn.setTarget_(self); self.paletteResetBtn.setAction_("resetPaletteHotkey:")
         content.addSubview_(self.paletteResetBtn)
-        advance()
+        state["y"] -= 36
 
-        # ── Map 快捷键（截图 + 状态行）──
-        add_label_row("截图快捷键")
+        label("截图快捷键")
         self.mapField = _style_hotkey_field(
-            NSTextField.textFieldWithString_(
-                symbol_for(str(self.app.config_get("map_hotkey", "")))
-            )
+            NSTextField.textFieldWithString_(symbol_for(str(self.app.config_get("map_hotkey", ""))))
         )
         self.mapField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
         content.addSubview_(self.mapField)
-
         self.mapRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
-        self.mapRecordBtn.setTarget_(self)
-        self.mapRecordBtn.setAction_("startMapCapture:")
+        self.mapRecordBtn.setTarget_(self); self.mapRecordBtn.setAction_("startMapCapture:")
         content.addSubview_(self.mapRecordBtn)
-
         self.mapResetBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
-        self.mapResetBtn.setTarget_(self)
-        self.mapResetBtn.setAction_("resetMapHotkey:")
+        self.mapResetBtn.setTarget_(self); self.mapResetBtn.setAction_("resetMapHotkey:")
         content.addSubview_(self.mapResetBtn)
-        advance()
+        state["y"] -= 48
 
-        mark("输出")
-        # ── 输出与语言 ──
-        _add_popup_row(self, content, state, "output_mode")
-        _add_popup_row(self, content, state, "language")
-        _add_popup_row(self, content, state, "ui_language")
-        gap()
-
-        mark("模型")
-        # ── 精度模式（radio pair）──
-        add_label_row("精度模式")
-        cur = str(self.app.config_get("mode", "base"))
-        self.modeBaseBtn = _new_radio("标准 base", 140, state["y"], 130)
-        self.modeBaseBtn.setTarget_(self)
-        self.modeBaseBtn.setAction_("precisionChanged:")
-        content.addSubview_(self.modeBaseBtn)
-        self.modeMaxBtn = _new_radio("高精度 turbo", 282, state["y"], 150)
-        self.modeMaxBtn.setTarget_(self)
-        self.modeMaxBtn.setAction_("precisionChanged:")
-        content.addSubview_(self.modeMaxBtn)
-        if cur == "max":
-            self.modeMaxBtn.setState_(1)
-        else:
-            self.modeBaseBtn.setState_(1)
-        advance()
-
-        # ── 模型量化（radio pair）──
-        add_label_row("模型量化")
-        cur_v = str(self.app.config_get("model_variant", "fp16"))
-        self.variantFp16Btn = _new_radio("fp16", 140, state["y"], 130)
-        self.variantFp16Btn.setTarget_(self)
-        self.variantFp16Btn.setAction_("variantChanged:")
-        content.addSubview_(self.variantFp16Btn)
-        self.variantQ4Btn = _new_radio("q4 省内存", 282, state["y"], 150)
-        self.variantQ4Btn.setTarget_(self)
-        self.variantQ4Btn.setAction_("variantChanged:")
-        content.addSubview_(self.variantQ4Btn)
-        if cur_v == "q4":
-            self.variantQ4Btn.setState_(1)
-        else:
-            self.variantFp16Btn.setState_(1)
-        advance()
-
-        _add_popup_row(self, content, state, "model_idle_unload_min")
-        gap()
-
-        # ── 按键模式（radio pair）──
-        add_label_row("按键模式")
-        cur_hm = str(self.app.config_get("hotkey_mode", "toggle"))
-        self.keyToggleBtn = _new_radio("点击切换", 140, state["y"], 130)
-        self.keyToggleBtn.setTarget_(self)
-        self.keyToggleBtn.setAction_("keyModeChanged:")
-        content.addSubview_(self.keyToggleBtn)
-        self.keyPttBtn = _new_radio("按住说话", 282, state["y"], 150)
-        self.keyPttBtn.setTarget_(self)
-        self.keyPttBtn.setAction_("keyModeChanged:")
-        content.addSubview_(self.keyPttBtn)
-        if cur_hm == "ptt":
-            self.keyPttBtn.setState_(1)
-        else:
-            self.keyToggleBtn.setState_(1)
-        advance()
-
-        # ── 麦克风 / 静音自停 / 单次上限 ──
-        _add_popup_row(self, content, state, "__mic__")
-        _add_popup_row(self, content, state, "auto_stop_silence_s")
-        _add_popup_row(self, content, state, "max_record_s")
-        gap()
-
-        # ── 历史 ──
-        _add_popup_row(self, content, state, "history_limit")
-        gap()
-
-        # ── 开机自启 ──
-        add_label_row("开机自启")
+        lb = _label("开机自启")
+        lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7)); content.addSubview_(lb)
         self.loginToggleBtn = _new_checkbox("", 140, state["y"], 200)
-        self.loginToggleBtn.setTarget_(self)
-        self.loginToggleBtn.setAction_("loginChanged:")
+        self.loginToggleBtn.setTarget_(self); self.loginToggleBtn.setAction_("loginChanged:")
         self.loginToggleBtn.setState_(1 if _login_item_enabled() else 0)
         content.addSubview_(self.loginToggleBtn)
-        advance()
+        return view
 
-        mark("权限")
-        # ── 权限：两行，各自独立 ──
-        # 辅助功能 = 全局快捷键与模拟粘贴；屏幕录制 = Map 抓截图。
-        # 两者是**不同的系统权限**，缺任何一个都只影响对应功能，不能混成一句。
+    def _build_output(self):
+        view = self._section_frame()
+        self._section_header(view, "输出")
+        state = self._section_state()
+        _add_popup_row(self, view, state, "output_mode")
+        _add_popup_row(self, view, state, "language")
+        _add_popup_row(self, view, state, "ui_language")
+        _add_popup_row(self, view, state, "history_limit")
+        _add_popup_row(self, view, state, "auto_stop_silence_s")
+        _add_popup_row(self, view, state, "max_record_s")
+        _add_popup_row(self, view, state, "__mic__")
+        return view
+
+    def _build_model(self):
+        view = self._section_frame()
+        self._section_header(view, "模型")
+        state = self._section_state()
+        lb = _label("精度模式"); lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7)); view.addSubview_(lb)
+        cur = str(self.app.config_get("mode", "base"))
+        self.modeBaseBtn = _new_radio("标准 base", 140, state["y"], 130)
+        self.modeBaseBtn.setTarget_(self); self.modeBaseBtn.setAction_("precisionChanged:")
+        view.addSubview_(self.modeBaseBtn)
+        self.modeMaxBtn = _new_radio("高精度 turbo", 282, state["y"], 150)
+        self.modeMaxBtn.setTarget_(self); self.modeMaxBtn.setAction_("precisionChanged:")
+        view.addSubview_(self.modeMaxBtn)
+        (self.modeMaxBtn if cur == "max" else self.modeBaseBtn).setState_(1)
+        state["y"] -= 36
+
+        lb = _label("模型量化"); lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7)); view.addSubview_(lb)
+        cur_v = str(self.app.config_get("model_variant", "fp16"))
+        self.variantFp16Btn = _new_radio("fp16", 140, state["y"], 130)
+        self.variantFp16Btn.setTarget_(self); self.variantFp16Btn.setAction_("variantChanged:")
+        view.addSubview_(self.variantFp16Btn)
+        self.variantQ4Btn = _new_radio("q4 省内存", 282, state["y"], 150)
+        self.variantQ4Btn.setTarget_(self); self.variantQ4Btn.setAction_("variantChanged:")
+        view.addSubview_(self.variantQ4Btn)
+        (self.variantQ4Btn if cur_v == "q4" else self.variantFp16Btn).setState_(1)
+        state["y"] -= 36
+
+        _add_popup_row(self, view, state, "model_idle_unload_min")
+        return view
+
+    def _build_permissions(self):
+        view = self._section_frame()
+        self._section_header(view, "权限")
+        y = 470
         ax_ok = ins.accessibility_trusted(prompt=False)
-        ax_label = "辅助功能：已授权" if ax_ok else \
-            "辅助功能未授权——请在列表中勾选 Thistelles"
-        self.axStatus = NSTextField.labelWithString_(ax_label)
-        self.axStatus.setFrame_(NSMakeRect(24, 70, 320, 16))
+        label = "辅助功能：已授权" if ax_ok else "辅助功能未授权——请在列表中勾选 Thistelles"
+        self.axStatus = NSTextField.labelWithString_(label)
+        self.axStatus.setFrame_(NSMakeRect(24, y, 360, 18))
         self.axStatus.setFont_(NSFont.systemFontOfSize_(12))
         self.axStatus.setTextColor_(
-            NSColor.secondaryLabelColor() if ax_ok else NSColor.systemRedColor()
+            NSColor.colorWithCalibratedWhite_alpha_(0.55, 1) if ax_ok else NSColor.systemRedColor()
         )
-        content.addSubview_(self.axStatus)
+        view.addSubview_(self.axStatus)
         if not ax_ok:
-            self.axBtn = _new_button("前往授权", 368, 66, 92, 22)
-            self.axBtn.setTarget_(self)
-            self.axBtn.setAction_("openAccessibility:")
-            content.addSubview_(self.axBtn)
-
-        # Map 需要屏幕录制权限。没有它时 Map 只会说「需要屏幕录制权限」，
-        # 所以这里必须能看见状态并一键前往授权，否则就是黑盒。
+            self.axBtn = _new_button("前往授权", 400, y - 4, 92, 24)
+            self.axBtn.setTarget_(self); self.axBtn.setAction_("openAccessibility:")
+            view.addSubview_(self.axBtn)
+        y -= 40
         screen_ok = _screen_recording_ok()
-        screen_label = "屏幕录制：已授权（Map 截图可用）" if screen_ok else \
-            "屏幕录制未授权——Map 截图不可用"
-        self.screenStatus = NSTextField.labelWithString_(screen_label)
-        self.screenStatus.setFrame_(NSMakeRect(24, 50, 320, 16))
+        label = "屏幕录制：已授权（Map 截图可用）" if screen_ok else "屏幕录制未授权——Map 截图不可用"
+        self.screenStatus = NSTextField.labelWithString_(label)
+        self.screenStatus.setFrame_(NSMakeRect(24, y, 360, 18))
         self.screenStatus.setFont_(NSFont.systemFontOfSize_(12))
         self.screenStatus.setTextColor_(
-            NSColor.secondaryLabelColor() if screen_ok else NSColor.systemRedColor()
+            NSColor.colorWithCalibratedWhite_alpha_(0.55, 1) if screen_ok else NSColor.systemRedColor()
         )
-        content.addSubview_(self.screenStatus)
+        view.addSubview_(self.screenStatus)
         if not screen_ok:
-            self.screenBtn = _new_button("前往授权", 368, 46, 92, 22)
-            self.screenBtn.setTarget_(self)
-            self.screenBtn.setAction_("openScreenRecording:")
-            content.addSubview_(self.screenBtn)
+            self.screenBtn = _new_button("前往授权", 400, y - 4, 92, 24)
+            self.screenBtn.setTarget_(self); self.screenBtn.setAction_("openScreenRecording:")
+            view.addSubview_(self.screenBtn)
+        return view
 
-        mark("关于")
-        # ── 底部链接行 ──
-        # 四个按钮从 x=20 起、每个占 112，共 448；窗口 480 宽，右边只剩 32，
-        # 放不下版本号。所以版本号单独一行，不与按钮同排——同排会互相压住
-        # （实测「前往授权」压住了「⭐ GitHub」，版本号被切掉）。
-        link_y = 22
-        bx = 20
+    def _build_about(self):
+        view = self._section_frame()
+        self._section_header(view, "关于")
+        y = 470
         for title, sel in (
             ("自定义词典", "openCorrections:"),
             ("数据目录", "openDataDir:"),
             ("更换目录", "chooseDataDir:"),
             ("⭐ GitHub", "openGitHub:"),
         ):
-            b = _new_button(title, bx, link_y)
-            b.setTarget_(self)
-            b.setAction_(sel)
-            content.addSubview_(b)
-            bx += 112
-
+            b = _new_button(title, 24, y, 140, 30)
+            b.setTarget_(self); b.setAction_(sel)
+            view.addSubview_(b)
+            y -= 40
         ver = NSTextField.labelWithString_(f"v{self.app.version_string()}")
-        ver.setFrame_(NSMakeRect(20, 4, 200, 14))
-        ver.setTextColor_(NSColor.secondaryLabelColor())
-        ver.setFont_(NSFont.systemFontOfSize_(10))
-        content.addSubview_(ver)
+        ver.setFrame_(NSMakeRect(24, y, 200, 16))
+        ver.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.42, 1))
+        ver.setFont_(NSFont.systemFontOfSize_(11))
+        view.addSubview_(ver)
+        return view
 
-        self._split_sections(content)
-        # NSScrollView 默认停在文档底部；设置打开时应该看到第一项。
-        doc_h = content.frame().size.height
-        view_h = scroll.contentView().frame().size.height
-        scroll.contentView().scrollToPoint_((0, max(0, doc_h - view_h)))
-        scroll.reflectScrolledClipView_(scroll.contentView())
-        return win
+    def _show_section(self, name):
+        builders = {
+            "常规": self._build_general,
+            "输出": self._build_output,
+            "模型": self._build_model,
+            "权限": self._build_permissions,
+            "关于": self._build_about,
+        }
+        if name not in self._section_views:
+            self._section_views[name] = builders[name]()
+            self._content_host.addSubview_(self._section_views[name])
+        for key, view in self._section_views.items():
+            view.setHidden_(key != name)
+        target = self._section_views[name]
+        self._content_host.setFrameSize_((560, 540))
+        scroll = getattr(self, "_content_scroll", None)
+        if scroll is not None:
+            view_h = float(scroll.contentView().frame().size.height)
+            scroll.contentView().scrollToPoint_((0, 0))
+            scroll.reflectScrolledClipView_(scroll.contentView())
+        for key, btn in self._section_buttons.items():
+            btn.setContentTintColor_(
+                NSColor.colorWithCalibratedWhite_alpha_(0.92 if key == name else 0.55, 1.0)
+            )
 
     # ── 事件路由 ─────────────────────────────────────────────────
 
@@ -842,59 +709,6 @@ class SettingsPanel(NSObject):
         # 直接 close，才能触发 windowWillClose_ 并把 self.window 置空。
         if self.window is not None:
             self.window.close()
-
-    def _split_sections(self, content):
-        """把一整列控件按分区标题切成独立视图；右栏只显示一个分区。"""
-        headers = sorted(
-            self._section_headers.items(), key=lambda kv: kv[1].frame().origin.y, reverse=True
-        )
-        self._section_views = {}
-        all_subviews = list(content.subviews())
-        for i, (name, header) in enumerate(headers):
-            top = float(header.frame().origin.y) + 26
-            bottom = (
-                float(headers[i + 1][1].frame().origin.y)
-                if i + 1 < len(headers)
-                else 0.0
-            )
-            height = max(1.0, top - bottom)
-            view = __import__("AppKit").NSView.alloc().initWithFrame_(
-                ((0, 0), (content.frame().size.width, height))
-            )
-            view.setWantsLayer_(True)
-            view.setHidden_(i != 0)
-            for sv in all_subviews:
-                y = float(sv.frame().origin.y)
-                if bottom <= y <= top and sv.superview() is content:
-                    sv.removeFromSuperview()
-                    f = sv.frame()
-                    f.origin.y = y - bottom
-                    sv.setFrame_(f)
-                    view.addSubview_(sv)
-            content.addSubview_(view)
-            self._section_views[name] = view
-        self._show_section("常规")
-
-    def _show_section(self, name):
-        views = getattr(self, "_section_views", {})
-        if name not in views:
-            return
-        for key, view in views.items():
-            view.setHidden_(key != name)
-        target = views[name]
-        height = float(target.frame().size.height)
-        doc = target.superview()
-        if doc is not None:
-            doc.setFrameSize_((doc.frame().size.width, height))
-        scroll = getattr(self, "_content_scroll", None)
-        if scroll is not None:
-            view_h = float(scroll.contentView().frame().size.height)
-            scroll.contentView().scrollToPoint_((0, max(0.0, height - view_h)))
-            scroll.reflectScrolledClipView_(scroll.contentView())
-        for key, btn in getattr(self, "_section_buttons", {}).items():
-            btn.setContentTintColor_(
-                NSColor.colorWithCalibratedWhite_alpha_(0.92 if key == name else 0.55, 1.0)
-            )
 
     def sectionPressed_(self, sender):
         self._show_section(str(sender.representedObject() or ""))

@@ -179,6 +179,7 @@ class NoAccidentalSelectors(unittest.TestCase):
         panel.show()
         try:
             self.assertIsNotNone(panel.window)
+            panel._show_section("权限")
             # 两行权限必须都在：辅助功能与屏幕录制是两种不同的权限
             self.assertIn("辅助功能", panel.axStatus.stringValue())
             self.assertIn("屏幕录制", panel.screenStatus.stringValue())
