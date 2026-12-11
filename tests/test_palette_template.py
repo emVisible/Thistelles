@@ -142,10 +142,9 @@ class TemplateMode(unittest.TestCase):
         p = self._panel()
         before = p.window.frame().size.width
         p.toggle_editor()
-        self.assertIsNotNone(p._editor, "⌘E 应该展开内嵌编辑视图")
+        self.assertIsNotNone(p._editor, "⌘E 应该展开管理视图")
         self.assertGreater(p.window.frame().size.width, before, "窗口应向右展开")
-        p._editor.close()
-        p._editor = None
+        p._close_editor()
 
         errors = p._save_editor(
             "侧面板表单",

@@ -914,44 +914,119 @@ class Palette(NSObject):
         NSAnimationContext.endGrouping()
 
     def toggle_editor(self):
-        """⌘E：在同一个窗口右侧展开/收起模板编辑视图。"""
+        """⌘E：在同一个窗口右侧展开/收起管理视图。"""
         if self._editor is not None:
             self._close_editor()
             return
-        from . import template_editor, templates as tpl
+        self._open_manager()
 
-        name = None
-        if self._template:
-            name = self._template.get("name")
-        elif self._template_pick is not None and 0 <= self._template_pick < len(self._template_names):
-            name = self._template_names[self._template_pick]
-        data = tpl.get_template(name) if name else None
+    def _editor_height(self):
+        return self.window.frame().size.height
+
+    def _mount_editor(self, obj, view):
+        """第一次展开：把视图放右侧，窗口向右长。"""
+        from . import template_editor
 
         frame = self.window.frame()
-        height = frame.size.height
-        editor = template_editor.TemplateEditorView(
-            self._save_editor, self._editor_closed
-        )
-        view = editor.build(data, template_editor.WIDTH, height)
-        view.setFrame_(((frame.size.width, 0), (template_editor.WIDTH, height)))
+        view.setFrame_(((WIN_W, 0), (template_editor.WIDTH, frame.size.height)))
         self.window.contentView().addSubview_(view)
-        self._editor = editor
+        self._editor = obj
         self._editor_frame = frame
-
         new_w = frame.size.width + template_editor.WIDTH
         x = frame.origin.x
         screen = NSScreen.mainScreen().visibleFrame()
         if x + new_w > screen.origin.x + screen.size.width:
             x = screen.origin.x + screen.size.width - new_w
-        self.window.setFrame_display_(
-            ((x, frame.origin.y), (new_w, height)), True
+        self.window.setFrame_display_(((x, frame.origin.y), (new_w, frame.size.height)), True)
+
+    def _replace_editor(self, obj, view):
+        """已经展开：换掉右侧内容，不再改窗口大小。"""
+        from . import template_editor
+
+        if self._editor is not None and self._editor.view is not None:
+            self._editor.view.removeFromSuperview()
+        view.setFrame_(((WIN_W, 0), (template_editor.WIDTH, self._editor_height())))
+        self.window.contentView().addSubview_(view)
+        self._editor = obj
+
+    def _open_manager(self):
+        from . import manager_view, template_editor
+
+        manager = manager_view.ManagerView(
+            self._manage_open, self._manage_new, self._manage_delete, self._close_editor
         )
+        view = manager.build(template_editor.WIDTH, self._editor_height())
+        if self.window.frame().size.width > WIN_W:
+            self._replace_editor(manager, view)
+        else:
+            self._mount_editor(manager, view)
+
+    def _back_to_manager(self):
+        if self._editor is not None and self._editor.view is not None:
+            self._editor.view.removeFromSuperview()
+        self._editor = None
+        self._open_manager()
+
+    def _manage_open(self, kind, key):
+        from . import item_editor, template_editor, templates as tpl
+
+        if kind == "template":
+            data = tpl.get_template(key)
+            if data and data.get("fields"):
+                editor = template_editor.TemplateEditorView(
+                    self._save_editor, self._back_to_manager
+                )
+                view = editor.build(data, template_editor.WIDTH, self._editor_height())
+                self._replace_editor(editor, view)
+                editor.focus()
+                return
+            editor = item_editor.TextItemView(
+                "template", self._back_to_manager, self._back_to_manager, self._back_to_manager
+            )
+            view = editor.build(key, template_editor.WIDTH, self._editor_height())
+            self._replace_editor(editor, view)
+            editor.focus()
+            return
+        editor = item_editor.TextItemView(
+            "snippet", self._back_to_manager, self._back_to_manager, self._back_to_manager
+        )
+        view = editor.build(key, template_editor.WIDTH, self._editor_height())
+        self._replace_editor(editor, view)
         editor.focus()
+
+    def _manage_new(self, kind):
+        from . import item_editor, template_editor
+
+        if kind == "template":
+            editor = template_editor.TemplateEditorView(
+                self._save_editor, self._back_to_manager
+            )
+            view = editor.build(None, template_editor.WIDTH, self._editor_height())
+            self._replace_editor(editor, view)
+            editor.focus()
+            return
+        editor = item_editor.TextItemView(
+            "snippet", self._back_to_manager, self._back_to_manager, self._back_to_manager
+        )
+        view = editor.build(None, template_editor.WIDTH, self._editor_height())
+        self._replace_editor(editor, view)
+        editor.focus()
+
+    def _manage_delete(self, kind, key):
+        from . import snippets, templates as tpl
+
+        if kind == "template":
+            tpl.delete_template(key)
+            self._load_template_names()
+            self._refresh_header()
+        else:
+            snippets.delete_snippet(key)
 
     def _close_editor(self):
         if self._editor is None:
             return
-        self._editor.view.removeFromSuperview()
+        if self._editor.view is not None:
+            self._editor.view.removeFromSuperview()
         self._editor = None
         frame = getattr(self, "_editor_frame", None)
         if frame is not None:
@@ -966,16 +1041,11 @@ class Palette(NSObject):
             return errors
         self._load_template_names()
         self._refresh_header()
+        self._back_to_manager()
         return []
 
     def _editor_closed(self):
-        # TemplateEditorView.close 已经 removeFromSuperview；这里只复位窗口。
-        if self._editor is not None:
-            self._editor = None
-        frame = getattr(self, "_editor_frame", None)
-        if frame is not None:
-            self.window.setFrame_display_(frame, True)
-        self._focus_slip()
+        self._close_editor()
 
     def _form_values(self, text):
         """把表单正文按字段标签拆成值；密码不取正文（正文里是圆点）。"""
