@@ -38,7 +38,7 @@ class ManagerList(unittest.TestCase):
         seen = []
         m = ManagerView(
             lambda kind, key: seen.append((kind, key)),
-            lambda kind: None,
+            lambda kind, subtype=None: None,
             lambda kind, key: None,
             lambda: None,
         )

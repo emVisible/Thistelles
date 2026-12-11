@@ -994,9 +994,17 @@ class Palette(NSObject):
         self._replace_editor(editor, view)
         editor.focus()
 
-    def _manage_new(self, kind):
+    def _manage_new(self, kind, subtype=None):
         from . import item_editor, template_editor
 
+        if kind == "template" and subtype == "text":
+            editor = item_editor.TextItemView(
+                "template", self._back_to_manager, self._back_to_manager, self._back_to_manager
+            )
+            view = editor.build(None, template_editor.WIDTH, self._editor_height())
+            self._replace_editor(editor, view)
+            editor.focus()
+            return
         if kind == "template":
             editor = template_editor.TemplateEditorView(
                 self._save_editor, self._back_to_manager

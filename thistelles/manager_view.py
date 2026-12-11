@@ -174,7 +174,25 @@ class ManagerView:
         self.on_open(self.kind, key)
 
     def newPressed_(self, sender):
-        self.on_new(self.kind)
+        if self.kind != "template":
+            self.on_new(self.kind, self.kind)
+            return
+        from AppKit import NSMenu, NSMenuItem
+
+        menu = NSMenu.alloc().init()
+        for title, sub in (("新建表单", "form"), ("新建文本模板", "text")):
+            item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                title, "newTemplateKind:", ""
+            )
+            item.setTarget_(self)
+            item.setRepresentedObject_(sub)
+            menu.addItem_(item)
+        menu.popUpMenuPositioningItem_atLocation_inView_(
+            None, (0, 0), sender
+        )
+
+    def newTemplateKind_(self, sender):
+        self.on_new("template", sender.representedObject())
 
     def deletePressed_(self, sender):
         if self._selected:
