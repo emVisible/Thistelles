@@ -292,6 +292,19 @@ class ArrowSwitchesTemplates(unittest.TestCase):
         idx = p._template_pick
         self.assertIn(f"[{p._template_names[idx]}]", text, f"标题里没有高亮标记：{text!r}")
 
+    def test_header_uses_full_width_for_template_list(self):
+        """模板多时左半条放不下，最后几个会被裁掉。
+
+        选模板时整条标题栏都给列表，提示行让位——先让人看见有哪些选项。
+        """
+        p = self._panel()
+        p._refresh_rows()
+        p._refresh_header()
+        width = p.modeLabel.frame().size.width
+        window_width = p.window.frame().size.width
+        self.assertGreater(width, window_width * 0.85)
+        self.assertTrue(p.hintLabel.isHidden())
+
     def test_arrow_does_not_switch_when_text_present(self):
         """正文有字时左右键是在正文里挪光标，不许切模板。"""
         p = self._panel()

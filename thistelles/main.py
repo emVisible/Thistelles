@@ -1166,6 +1166,13 @@ class VoiceInputApp(rumps.App):
             logger.debug("front app pid unavailable", exc_info=True)
             return 0
 
+    def _note_history(self, text):
+        """把一次送出记进历史。空文本不记——带图的送出常常没有文字。"""
+        if not text:
+            return
+        hist.add(text, self._config["history_limit"])
+        self._last_text = text
+
     def _output_text(self, text, origin, target=None, min_delay=0):
         """写入历史，再按现有输出方式投递。投递放到后台，避免卡住菜单。"""
         if target:
@@ -1247,6 +1254,10 @@ class VoiceInputApp(rumps.App):
             where or "?",
             pid,
         )
+        # 带图的送出原来不进历史：`commit_palette_rich` 绕过了 `_output_text`，
+        # 于是「有图片的时候 history 像失效了」——文字部分也跟着丢。
+        # 空文本不记，但图文一起送时必须留一条。
+        self._note_history(text)
         delay = max(int(self._config.get("paste_delay_ms", 120) or 0), 200)
 
         def worker():

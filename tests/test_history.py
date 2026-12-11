@@ -54,6 +54,24 @@ class HistoryTest(unittest.TestCase):
         ordered_texts = [e["text"] for e in hist.ordered()]
         self.assertEqual(ordered_texts, ["a", "b"])
 
+    def test_rich_send_records_its_text(self):
+        """带图的送出也要进历史。
+
+        `commit_palette_rich` 绕过 `_output_text`，所以图片 + 文字一起送时
+        文字部分原来根本不记——看起来就像「有图片时 history 失效」。
+        """
+        from types import SimpleNamespace
+
+        from thistelles.main import VoiceInputApp
+
+        fake = SimpleNamespace(_config={"history_limit": 10}, _last_text="")
+        VoiceInputApp._note_history(fake, "带图的说明文字")
+        self.assertEqual(hist.load()[0]["text"], "带图的说明文字")
+        self.assertEqual(fake._last_text, "带图的说明文字")
+
+        VoiceInputApp._note_history(fake, "")
+        self.assertEqual(len(hist.load()), 1, "空文本不该占一条历史")
+
     def test_export_writes_all_entries(self):
         hist.add("one", 10)
         hist.add("two", 10)

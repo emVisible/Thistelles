@@ -2527,9 +2527,31 @@ class Palette(NSObject):
         self._restyle()
         self._refresh_rows()
 
+    def _header_span(self, full: bool):
+        """模板列表用整条标题栏；其余状态恢复左右两半。
+
+        模板名原来只占左半条（右边留给提示），7 个模板就会被裁掉。
+        选模板时提示让位——先让人看见有哪些可选项。
+        """
+        if self.modeLabel is None or self.hintLabel is None:
+            return
+        w = self.window.frame().size.width if self.window is not None else WIN_W
+        f = self.modeLabel.frame()
+        y, h = f.origin.y, f.size.height
+        if full:
+            self.modeLabel.setFrame_(((f.origin.x, y), (w - 2 * _PAD, h)))
+            self.modeLabel.setFont_(NSFont.systemFontOfSize_(12))
+            self.hintLabel.setHidden_(True)
+        else:
+            self.modeLabel.setFrame_(((f.origin.x, y), (w / 2 - _PAD, h)))
+            self.modeLabel.setFont_(NSFont.systemFontOfSize_(12))
+            self.hintLabel.setFrame_(((w / 2, y), (w / 2 - _PAD, h)))
+            self.hintLabel.setHidden_(False)
+
     def _refresh_header(self):
         if self.modeLabel is None:
             return
+        self._header_span(False)
         # 模板模式：标题显示模板名 + 插值位进度
         if self._template is not None:
             total = len(self._slots)
@@ -2549,10 +2571,11 @@ class Palette(NSObject):
             parts = []
             for i, name in enumerate(self._template_names):
                 parts.append(f"[{name}]" if i == self._template_pick else name)
-            self.modeLabel.setStringValue_("草稿  ·  " + "  ".join(parts))
-            self.hintLabel.setStringValue_(
-                self._hint or self.app._tr("palette_template_pick")
-            )
+            text = "草稿  ·  " + "  ".join(parts)
+            self._header_span(True)
+            # 条目多时先缩一档字号，仍比裁掉最后几个好读。
+            self.modeLabel.setFont_(NSFont.systemFontOfSize_(12 if len(text) <= 46 else 10))
+            self.modeLabel.setStringValue_(text)
             return
         left = self._mode_text()
         name = self._target[1] if self._target else ""

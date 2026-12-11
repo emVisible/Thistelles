@@ -41,6 +41,7 @@ class PinnedImage:
         self.png = png
         self.window = None
         self.closed = False
+        self._closing = False
         self._origin = origin
         # 框选的屏幕矩形（左上原点）。给了就按它定位，保证「停在原位置」。
         self.rect = rect
@@ -207,6 +208,50 @@ class PinnedImage:
             return self._origin
         return _default_origin(size)
 
+    def close_animated(self, duration: float = 0.18):
+        """淡出 + 轻微缩小后关掉。
+
+        右键「复制并删除」不能瞬间消失：人需要看见「这张确实被拿走了」。
+        动画只改 alpha 与 frame，不碰图片本身；复制失败时调用方不该走这里。
+        """
+        if self._closing:
+            return
+        win = self.window
+        if win is None:
+            self.closed = True
+            return
+        self._closing = True
+        try:
+            from AppKit import NSAnimationContext
+        except ImportError:
+            self.close()
+            self._closing = False
+            return
+
+        frame = win.frame()
+        inset = 0.03
+        target = (
+            (
+                frame.origin.x + frame.size.width * inset,
+                frame.origin.y + frame.size.height * inset,
+            ),
+            (
+                frame.size.width * (1 - 2 * inset),
+                frame.size.height * (1 - 2 * inset),
+            ),
+        )
+
+        def run(ctx):
+            ctx.setDuration_(duration)
+            win.animator().setAlphaValue_(0.0)
+            win.animator().setFrame_display_(target, True)
+
+        def done():
+            self.close()
+            self._closing = False
+
+        NSAnimationContext.runAnimationGroup_completionHandler_(run, done)
+
     def close(self):
         if self.window is not None:
             self.window.orderOut_(None)
@@ -337,6 +382,17 @@ def _pin_view_class():
         def drawRect_(self, rect):
             if self._image is not None:
                 self._image.drawInRect_(self.bounds())
+
+        def rightMouseDown_(self, event):
+            """右键 = 复制到剪贴板，然后带着过渡删掉这张贴图。
+
+            和 Snipaste 的「拿走」一致：右键不是菜单，是一次完成的动作。
+            复制失败就不删——不能让人以为图拿走了，实际上剪贴板里没有。
+            """
+            if self._owner is None:
+                return
+            if self._owner.copy_to_clipboard():
+                self._owner.close_animated()
 
         def mouseDown_(self, event):
             if self._owner is None:

@@ -313,6 +313,48 @@ class PinBehavior(unittest.TestCase):
         self.assertTrue(p.copy_to_clipboard())
 
 
+    def test_right_click_copies_then_closes_with_animation(self):
+        """右键 = 复制 + 带过渡删除。
+
+        不能瞬间消失：人要看得出「这张被拿走了」；也不能复制失败还删。
+        """
+        from AppKit import NSPasteboard, NSPasteboardTypePNG
+        from Foundation import NSDate, NSRunLoop
+        from thistelles.map import pin
+
+        p = pin.PinnedImage(self._png())
+        self.assertTrue(p.show())
+        view = p.window.contentView()
+        view.rightMouseDown_(None)
+
+        board = NSPasteboard.generalPasteboard()
+        self.assertIn(NSPasteboardTypePNG, board.types(), "右键必须先复制")
+        self.assertTrue(p._closing, "删除要经过动画，不是瞬间 orderOut")
+        NSRunLoop.currentRunLoop().runUntilDate_(
+            NSDate.dateWithTimeIntervalSinceNow_(0.5)
+        )
+        self.assertTrue(p.closed)
+        self.assertIsNone(p.window)
+
+    def test_right_click_keeps_pin_when_copy_fails(self):
+        """剪贴板写失败时保留贴图——不能让人以为复制成功。"""
+        from Foundation import NSDate, NSRunLoop
+        from thistelles.map import pin
+
+        p = pin.PinnedImage(self._png())
+        self.assertTrue(p.show())
+        self.addCleanup(p.close)
+        original = pin.copy_png_to_clipboard
+        pin.copy_png_to_clipboard = lambda _png: False
+        self.addCleanup(lambda: setattr(pin, "copy_png_to_clipboard", original))
+
+        p.window.contentView().rightMouseDown_(None)
+        NSRunLoop.currentRunLoop().runUntilDate_(
+            NSDate.dateWithTimeIntervalSinceNow_(0.1)
+        )
+        self.assertFalse(p._closing)
+        self.assertFalse(p.closed)
+
     def test_pin_window_can_become_key(self):
         """看得到图但点不动 = 窗口不能成 key。Borderless 默认就是 False。"""
         from thistelles.map import pin
@@ -356,3 +398,27 @@ class CaptureSharpness(unittest.TestCase):
         self.assertEqual(capture._pixel_size(w, 0.5), (500, 300))
 
 
+
+@unittest.skipUnless(_have_appkit(), "需要 AppKit")
+class SelectionWindowKey(unittest.TestCase):
+    """截图遮罩必须能接住 Esc。
+
+    无边框 NSWindow 默认 canBecomeKey=False；只 makeFirstResponder 不够，
+    Esc 会留给原来的前台应用，表现就是「按了没反应」。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from thistelles.testing import init_test_app
+        cls.app = init_test_app()
+
+    def test_borderless_window_can_become_key(self):
+        from AppKit import NSBackingStoreBuffered, NSMakeRect
+        from thistelles.map import selection
+
+        cls = selection._selection_window_class()
+        win = cls.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 10, 10), 0, NSBackingStoreBuffered, False
+        )
+        self.assertTrue(win.canBecomeKeyWindow())
+        self.assertTrue(win.canBecomeMainWindow())

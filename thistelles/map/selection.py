@@ -72,8 +72,9 @@ class SelectionOverlay:
         self._previous_policy = previous_policy
 
         screens = AppKit.NSScreen.screens()
+        window_cls = _selection_window_class()
         for screen in screens:
-            win = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            win = window_cls.alloc().initWithContentRect_styleMask_backing_defer_(
                 screen.frame(),
                 AppKit.NSWindowStyleMaskBorderless,
                 AppKit.NSBackingStoreBuffered,
@@ -93,7 +94,9 @@ class SelectionOverlay:
             )
             view.setOverlay_(self)
             win.setContentView_(view)
-            win.orderFrontRegardless()
+            # 无边框 NSWindow 默认 canBecomeKey=False；不显式成为 key，
+            # Esc 会留给原来的前台应用，遮罩看得见却退不出去。
+            win.makeKeyAndOrderFront_(None)
             # 必须让 view 成为第一响应者，否则 keyDown_ 收不到——
             # 这就是「按 Esc 退不出去」的根因：遮罩看得见，但键盘事件
             # 全被传给了原来的前台应用。
@@ -352,6 +355,39 @@ def _make_view_class():
             AppKit.NSView.keyDown_(self, event)
 
     return _SelectionView
+
+
+_WINDOW_CLASS = None
+
+
+def _selection_window_class():
+    """能成为 key 的无边框窗口。
+
+    NSWindow 的 canBecomeKeyWindow 默认由 styleMask 决定；borderless 时是 False。
+    截图遮罩必须在任何焦点状态下接住 Esc，所以子类化并明确返回 True。
+    PyObjC 对返回值签名敏感，和 palette.KeyPanel 一样显式声明。
+    """
+    global _WINDOW_CLASS
+    if _WINDOW_CLASS is not None:
+        return _WINDOW_CLASS
+    import objc
+    from AppKit import NSWindow
+
+    class _SelectionWindow(NSWindow):
+        def canBecomeKeyWindow(self):
+            return True
+
+        def canBecomeMainWindow(self):
+            return True
+
+    _SelectionWindow.canBecomeKeyWindow = objc.selector(
+        _SelectionWindow.canBecomeKeyWindow, signature=b"B@:"
+    )
+    _SelectionWindow.canBecomeMainWindow = objc.selector(
+        _SelectionWindow.canBecomeMainWindow, signature=b"B@:"
+    )
+    _WINDOW_CLASS = _SelectionWindow
+    return _SelectionWindow
 
 
 _VIEW_CLASS = None
