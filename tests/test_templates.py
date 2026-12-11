@@ -106,6 +106,15 @@ class Storage(unittest.TestCase):
         self.assertEqual(len(names), len(T.BUILTIN) + 1)  # + 登录表单
         self.assertIn(T.FORM_LOGIN_NAME, names)
 
+    def test_delete_form_clears_keychain(self):
+        from thistelles import keychain
+
+        T.save_template("待删表单", "账号：{账号}\n密码：{{secret}}", self.db)
+        ref = "form:待删表单:密码"
+        self.assertTrue(keychain.set(ref, "s3cret"))
+        self.assertTrue(T.delete_template("待删表单", self.db))
+        self.assertIsNone(keychain.get(ref))
+
     def test_seed_does_not_overwrite_existing(self):
         T.seed_builtin(self.db)
         T.save_template("会议纪要", "我改过的", self.db)

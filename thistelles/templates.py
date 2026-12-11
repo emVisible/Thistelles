@@ -347,6 +347,14 @@ def save_template(name: str, body: str, db_path=None) -> bool:
 
 
 def delete_template(name: str, db_path=None) -> bool:
+    # 先记下这个表单的密码 ref，删完模板一起清掉 Keychain，
+    # 否则删了表单还留一条没人能再读到的密码。
+    data = get_template(name, db_path)
+    refs = [
+        str(f.get("ref"))
+        for f in (data or {}).get("fields") or []
+        if f.get("store") == "keychain" and f.get("ref")
+    ]
     try:
         conn = _connect(db_path)
     except Exception:
@@ -354,6 +362,11 @@ def delete_template(name: str, db_path=None) -> bool:
     try:
         cur = conn.execute("DELETE FROM template WHERE name = ?", (name,))
         conn.commit()
+        if cur.rowcount > 0 and refs:
+            from . import keychain
+
+            for ref in refs:
+                keychain.delete(ref)
         return cur.rowcount > 0
     except Exception:
         logger.exception("templates: delete failed")
