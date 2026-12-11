@@ -137,7 +137,10 @@ class NoAccidentalSelectors(unittest.TestCase):
         panel.show()
         self.assertIsNotNone(panel.window)
         panel.closePressed_(None)
-        self.assertIsNone(panel.window)
+        # 窗口留着复用，但必须真的下屏，并且能再打开。
+        self.assertFalse(panel.window.isVisible())
+        panel.show()
+        self.assertTrue(panel.window.isVisible())
 
     def test_settings_panel_actually_builds(self):
         """导入还不够——必须真的建一次窗口。

@@ -24,6 +24,18 @@ from .map import runner as map_runner
 logger = log_mod.get_logger()
 
 
+def _call_after(fn) -> bool:
+    """把回调直接投到主线程执行；PyObjC 不在时退回 0.1s 轮询队列。"""
+    try:
+        from PyObjCTools import AppHelper
+
+        AppHelper.callAfter(fn)
+        return True
+    except Exception:
+        logger.debug("main: callAfter unavailable", exc_info=True)
+        return False
+
+
 def _app_version() -> str:
     try:
         from importlib.metadata import version
@@ -585,12 +597,13 @@ class VoiceInputApp(rumps.App):
             self._sync_hotkey()
 
     def _on_palette_hotkey(self):
-        # tap 线程只入队；面板是 AppKit，必须在主线程动。
-        self._queue.put(("palette_toggle", None))
+        # 面板要在主线程动，但不该等 0.1s 的轮询：直接投主线程队列。
+        if not _call_after(self._toggle_palette):
+            self._queue.put(("palette_toggle", None))
 
     def _on_map_hotkey(self):
-        # 同上：tap 线程只入队。
-        self._queue.put(("map_capture", None))
+        if not _call_after(self._run_map):
+            self._queue.put(("map_capture", None))
 
     def _bind_map(self, tap):
         raw = str(self._config.get("map_hotkey") or "")
@@ -809,11 +822,16 @@ class VoiceInputApp(rumps.App):
     # ── queue poll (main thread) ────────────────────────────────────
 
     def _poll_queue(self, _):
-        try:
-            action, data = self._queue.get_nowait()
-        except queue.Empty:
-            return
+        # 一次 tick 把积压的事件全部消化。只取一个会让连按的热键排队，
+        # 100ms 后那个「上一次的按下」把刚开的面板又关掉。
+        for _ in range(64):
+            try:
+                action, data = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            self._handle_event(action, data)
 
+    def _handle_event(self, action, data):
         if action == "toggle":
             self._toggle()
 

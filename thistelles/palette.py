@@ -800,6 +800,16 @@ class Palette(NSObject):
         self._activate_self()
         if self.window is None:
             self._build()
+        else:
+            # 上次降级/动画异常后可能留下「visible 但不在屏上」的状态，
+            # 这种窗口 orderFront 是空操作，必须先下屏再上屏。
+            try:
+                if self.window.alphaValue() < 0.99 or not self.window.isOnActiveSpace():
+                    self.window.orderOut_(None)
+                    self.window.setAlphaValue_(1.0)
+                    self.window.setFrameOrigin_(self._origin())
+            except Exception:
+                logger.debug("palette: show heal failed", exc_info=True)
         self._refresh_header()
         self._refresh_rows()
         self._restyle()
@@ -885,13 +895,14 @@ class Palette(NSObject):
         self.app._slip_open = False
         if restore and was:
             self._activate_target()
-        self._demote()
         win = self.window
         if win is None:
+            self._demote()
             return
         self._gen = motion.next_generation(self._gen)
         if not was:
             win.orderOut_(None)
+            self._demote()
             return
         self._play_hide(self._gen, win)
 
@@ -908,6 +919,8 @@ class Palette(NSObject):
             # 复位，下次打开才不会从看不见/偏移的状态起步。
             win.setAlphaValue_(1.0)
             win.setFrameOrigin_(self._origin())
+            # 窗口下了屏再降级激活策略；顺序反了会把窗口卡成「可见但不在屏上」。
+            self._demote()
 
         _begin_anim(motion.PANEL_HIDE, on_finish)
         win.animator().setAlphaValue_(0.0)

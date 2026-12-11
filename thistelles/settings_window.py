@@ -17,21 +17,29 @@ import logging
 import objc
 import os
 import subprocess
+import threading
+import time
 import webbrowser
 from AppKit import (
+    NSAppearance,
     NSApplication,
     NSApplicationActivationPolicyAccessory,
     NSBackingStoreBuffered,
     NSButton,
+    NSButtonTypeMomentaryChange,
     NSColor,
     NSFloatingWindowLevel,
     NSFont,
+    NSFontAttributeName,
+    NSImageLeft,
+    NSImage,
+    NSImageSymbolConfiguration,
     NSMakeRect,
     NSPopUpButton,
-    NSRadioButton,
     NSScrollView,
     NSRunningApplication,
-    NSSwitchButton,
+    NSAttributedString,
+    NSForegroundColorAttributeName,
     NSTextAlignmentCenter,
     NSTextField,
     NSView,
@@ -64,9 +72,34 @@ except ImportError:  # 旧系统兜底
 
 logger = logging.getLogger(__name__)
 
+# 查登录项要跑 AppleScript，冷调用一百多毫秒；设置页打开不能等它。
+_LOGIN_CACHE = {"checked": False, "value": False}
+_MIC_CACHE = {"at": 0.0, "devices": []}
+_MIC_TTL = 30.0
+
 GITHUB_URL = "https://github.com/emVisible/Thistelles"
 
 WINDOW_SIZE = (480, 732)
+
+# 右栏统一栅格：标签 24 起，控件 168 起，所有行右缘收到 536。
+# 行内数字全部从这里派生，不许再各写各的 x —— 那正是对不齐的来源。
+LABEL_X = 24
+FIELD_X = 168
+FIELD_R = 536
+FIELD_W = FIELD_R - FIELD_X
+BTN_W = 100
+BTN2_X = FIELD_R - BTN_W
+BTN1_W = 104
+BTN_GAP = 8
+
+# 窗口与分区尺寸：分区内容区高度固定，几何全部从它派生。
+WIN_W = 760
+WIN_H = 580
+SIDE_W = 170
+SECTION_W = 560
+SCROLL_Y = 36
+SCROLL_H = WIN_H - SCROLL_Y - 44
+SECTION_H = SCROLL_H
 
 # 弹出菜单定义：config_key -> [(显示文案, 存储值), ...]
 POPUP_DEFS = {
@@ -141,7 +174,7 @@ APP_BUNDLE = "/Applications/Thistelles.app"
 def _label(text):
     tf = NSTextField.labelWithString_(text)
     f = tf.frame()
-    tf.setFrame_(((24, 0), (112, f.size.height)))
+    tf.setFrame_(((LABEL_X, 0), (FIELD_X - LABEL_X - 8, f.size.height)))
     tf.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.52, 1.0))
     tf.setFont_(NSFont.systemFontOfSize_(11))
     return tf
@@ -180,23 +213,71 @@ def _new_button(title, x, y, w=104, h=26):
     return b
 
 
-def _new_radio(title, x, y, w):
-    # 自绘 radio 曾在 drawRect_ 里抛 ObjC 异常导致点设置直接 SIGTRAP。
-    # 先回到原生控件，等自绘版本有独立离屏测试再换。
+def _sf_symbol(name, size=13.0):
+    """SF Symbol 转模板图；系统太旧拿不到就返回 None（控件仍可用）。"""
+    try:
+        img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+        if img is None:
+            return None
+        conf = NSImageSymbolConfiguration.configurationWithPointSize_weight_(size, 0.0)
+        img = img.imageWithSymbolConfiguration_(conf)
+        img.setTemplate_(True)
+        return img
+    except Exception:
+        logger.debug("settings: symbol %s unavailable", name, exc_info=True)
+        return None
+
+
+# 选择控件用 SF Symbol 画，不用 drawRect_：上次自绘把设置页画崩过一次。
+_CHOICE_ON = "largecircle.fill.circle"
+_CHOICE_OFF = "circle"
+_CHECK_ON = "checkmark.square.fill"
+_CHECK_OFF = "square"
+
+
+def _paint_choice(btn, on, checked=False):
+    if btn is None:
+        return
+    if checked:
+        name = _CHECK_ON if on else _CHECK_OFF
+    else:
+        name = _CHOICE_ON if on else _CHOICE_OFF
+    img = _sf_symbol(name, 13.0)
+    if img is not None:
+        btn.setImage_(img)
+    btn.setContentTintColor_(
+        NSColor.colorWithCalibratedRed_green_blue_alpha_(0.616, 0.561, 0.941, 1.0)
+        if on
+        else NSColor.colorWithCalibratedWhite_alpha_(0.42, 1.0)
+    )
+
+
+def _new_choice(title, x, y, w=160, on=False, checked=False):
     b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
-    b.setButtonType_(NSRadioButton)
-    b.setTitle_(title)
+    b.setButtonType_(NSButtonTypeMomentaryChange)  # 外观完全由我们给
+    b.setBordered_(False)
+    b.setImagePosition_(NSImageLeft)  # 图左字右
+    b.setImageScaling_(2)
+    b.setAlignment_(0)
+    b.setAttributedTitle_(
+        NSAttributedString.alloc().initWithString_attributes_(
+            "  " + title,
+            {
+                NSForegroundColorAttributeName: NSColor.colorWithCalibratedWhite_alpha_(0.86, 1.0),
+                NSFontAttributeName: NSFont.systemFontOfSize_(12),
+            },
+        )
+    )
+    _paint_choice(b, on, checked)
     return b
 
 
-def _new_checkbox(title, x, y, w):
-    b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
-    b.setButtonType_(NSSwitchButton)
-    b.setTitle_(title)
-    return b
+def _login_item_cached() -> bool:
+    """先用缓存值铺界面，真实值由后台线程补。"""
+    return bool(_LOGIN_CACHE["value"])
 
 
-def _login_item_enabled() -> bool:
+def _query_login_item() -> bool:
     try:
         out = subprocess.run(
             ["osascript", "-e",
@@ -207,6 +288,39 @@ def _login_item_enabled() -> bool:
     except Exception:
         logger.debug("settings: login item query failed", exc_info=True)
         return False
+
+
+def _login_item_enabled() -> bool:
+    return _query_login_item()
+
+
+def _refresh_login_item_async(panel) -> None:
+    """后台查一次登录项，回主线程更新开关。失败就当没开。"""
+    def work():
+        value = _query_login_item()
+        _LOGIN_CACHE["value"] = value
+        _LOGIN_CACHE["checked"] = True
+        try:
+            from Foundation import NSNumber
+
+            panel.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "loginItemRefreshed:", NSNumber.numberWithBool_(value), False
+            )
+        except Exception:
+            logger.debug("settings: login item refresh dispatch failed", exc_info=True)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def _mic_devices():
+    """枚举输入设备要几十毫秒；同一份列表在短时间内复用。"""
+    now = time.monotonic()
+    if _MIC_CACHE["devices"] and now - _MIC_CACHE["at"] < _MIC_TTL:
+        return list(_MIC_CACHE["devices"])
+    devices = recorder.Recorder.enumerate_inputs()[:12]
+    _MIC_CACHE["devices"] = list(devices)
+    _MIC_CACHE["at"] = now
+    return devices
 
 
 def _login_set_enabled(enabled: bool) -> bool:
@@ -221,7 +335,11 @@ def _login_set_enabled(enabled: bool) -> bool:
         r = subprocess.run(
             ["osascript", "-e", script], capture_output=True, timeout=3
         )
-        return r.returncode == 0
+        ok = r.returncode == 0
+        if ok:
+            _LOGIN_CACHE["value"] = bool(enabled)
+            _LOGIN_CACHE["checked"] = True
+        return ok
     except Exception:
         logger.debug("settings: login item toggle failed", exc_info=True)
         return False
@@ -244,7 +362,7 @@ def _new_popup(panel, key, x, y, w=310):
 
     if key == "__mic__":
         p.addItemWithTitle_("系统默认")
-        devices = recorder.Recorder.enumerate_inputs()[:12]
+        devices = _mic_devices()
         names = []
         for dev in devices:
             name = dev["name"] or f"device #{dev['index']}"
@@ -314,9 +432,9 @@ def _show_notice(text):
 
 def _add_popup_row(panel, content, state, key):
     lb = _label(ROW_LABELS.get(key, key))
-    lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7))
+    lb.setFrameOrigin_(NSMakePoint(LABEL_X, state["y"] + 7))
     content.addSubview_(lb)
-    p = _new_popup(panel, key, 140, state["y"])
+    p = _new_popup(panel, key, FIELD_X, state["y"], FIELD_W)
     content.addSubview_(p)
     state["y"] -= 36
 
@@ -354,6 +472,9 @@ class SettingsPanel(NSObject):
         self.capturing = False
         self.captureListener = None
         self._policy_promoted = False
+        self._login_touched = False
+        self._login_on = False
+        self._current_section = "常规"
         return self
 
     # ── 对外入口 ─────────────────────────────────────────────────
@@ -364,6 +485,8 @@ class SettingsPanel(NSObject):
         self._promote_policy()
         self._activate_app()
         if self.window is not None:
+            # 窗口留着复用，但内容要按当前配置重建，不能展示上次的旧值。
+            self._reset_sections()
             self.window.makeKeyAndOrderFront_(None)
             return
         win = self._build_window()
@@ -422,11 +545,17 @@ class SettingsPanel(NSObject):
     # ── 布局构建 ─────────────────────────────────────────────────
 
     def _build_window(self):
-        w, h = 760, 640
+        w, h = WIN_W, WIN_H
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             ((120, 120), (w, h)), 0, NSBackingStoreBuffered, False
         )
         win.setTitle_("Thistelles 设置")
+        try:
+            win.setAppearance_(
+                NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua")
+            )
+        except Exception:
+            logger.debug("settings: dark appearance unavailable", exc_info=True)
         win.setOpaque_(False)
         win.setBackgroundColor_(NSColor.clearColor())
         win.setMovableByWindowBackground_(True)
@@ -458,10 +587,10 @@ class SettingsPanel(NSObject):
         close.setFont_(NSFont.systemFontOfSize_(16))
         root.addSubview_(close)
 
-        side = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 170, h - 48))
+        side = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, SIDE_W, h - 48))
         side.setWantsLayer_(True)
         if side.layer() is not None:
-            side.layer().setBackgroundColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.025).CGColor())
+            side.layer().setBackgroundColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.05).CGColor())
         root.addSubview_(side)
         self._section_buttons = {}
         for i, name in enumerate(("常规", "输出", "模型", "权限", "关于")):
@@ -475,7 +604,9 @@ class SettingsPanel(NSObject):
             side.addSubview_(b)
             self._section_buttons[name] = b
 
-        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 36, 560, h - 84))
+        scroll = NSScrollView.alloc().initWithFrame_(
+            NSMakeRect(SIDE_W + 10, SCROLL_Y, SECTION_W, SCROLL_H)
+        )
         scroll.setHasVerticalScroller_(True)
         scroll.setDrawsBackground_(False)
         scroll.setBackgroundColor_(NSColor.clearColor())
@@ -495,7 +626,7 @@ class SettingsPanel(NSObject):
                 scroller.setAlphaValue_(0.45)
         except Exception:
             pass
-        host = NSView.alloc().initWithFrame_(((0, 0), (560, 540)))
+        host = NSView.alloc().initWithFrame_(((0, 0), (SECTION_W, SECTION_H)))
         scroll.setDocumentView_(host)
         root.addSubview_(scroll)
         self._content_scroll = scroll
@@ -508,14 +639,14 @@ class SettingsPanel(NSObject):
     # ── 分区（按需构建）──────────────────────────────────────────
 
     def _section_frame(self):
-        return NSView.alloc().initWithFrame_(((0, 0), (560, 540)))
+        return NSView.alloc().initWithFrame_(((0, 0), (SECTION_W, SECTION_H)))
 
     def _section_state(self):
-        return {"y": 480}
+        return {"y": SECTION_H - 60}
 
     def _section_header(self, view, title):
         label = NSTextField.labelWithString_(title)
-        label.setFrame_(NSMakeRect(24, 505, 300, 24))
+        label.setFrame_(NSMakeRect(LABEL_X, SECTION_H - 35, 300, 24))
         label.setFont_(NSFont.systemFontOfSize_weight_(16, 0.35))
         label.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.92, 1.0))
         view.addSubview_(label)
@@ -524,61 +655,53 @@ class SettingsPanel(NSObject):
         view = self._section_frame()
         self._section_header(view, "常规")
         state = self._section_state()
-        content = view
 
-        def label(text):
+        # 三行快捷键共用一条布局：字段 / 重新录制 / 恢复默认 右缘都收在 FIELD_R。
+        rows = (
+            ("录音快捷键", "hotkeyField", "rerecordBtn", "resetHotkeyBtn",
+             "startCapture:", "resetHotkey:", "hotkey"),
+            ("输入快捷键", "paletteField", "paletteRecordBtn", "paletteResetBtn",
+             "startPaletteCapture:", "resetPaletteHotkey:", "palette_hotkey"),
+            ("截图快捷键", "mapField", "mapRecordBtn", "mapResetBtn",
+             "startMapCapture:", "resetMapHotkey:", "map_hotkey"),
+        )
+        for text, field_attr, btn_attr, reset_attr, capture_sel, reset_sel, key in rows:
             lb = _label(text)
-            lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7))
-            content.addSubview_(lb)
+            lb.setFrameOrigin_(NSMakePoint(LABEL_X, state["y"] + 7))
+            view.addSubview_(lb)
 
-        label("录音快捷键")
-        self.hotkeyField = _style_hotkey_field(
-            NSTextField.textFieldWithString_(symbol_for(str(self.app.config_get("hotkey", ""))))
-        )
-        self.hotkeyField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
-        content.addSubview_(self.hotkeyField)
-        self.rerecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
-        self.rerecordBtn.setTarget_(self); self.rerecordBtn.setAction_("startCapture:")
-        content.addSubview_(self.rerecordBtn)
-        self.resetHotkeyBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
-        self.resetHotkeyBtn.setTarget_(self); self.resetHotkeyBtn.setAction_("resetHotkey:")
-        content.addSubview_(self.resetHotkeyBtn)
-        state["y"] -= 36
+            field = _style_hotkey_field(
+                NSTextField.textFieldWithString_(
+                    symbol_for(str(self.app.config_get(key, "")))
+                )
+            )
+            field.setFrame_(NSMakeRect(FIELD_X, state["y"], FIELD_W - BTN1_W - BTN_W - BTN_GAP * 2, 28))
+            view.addSubview_(field)
+            setattr(self, field_attr, field)
 
-        label("输入快捷键")
-        self.paletteField = _style_hotkey_field(
-            NSTextField.textFieldWithString_(symbol_for(str(self.app.config_get("palette_hotkey", ""))))
-        )
-        self.paletteField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
-        content.addSubview_(self.paletteField)
-        self.paletteRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
-        self.paletteRecordBtn.setTarget_(self); self.paletteRecordBtn.setAction_("startPaletteCapture:")
-        content.addSubview_(self.paletteRecordBtn)
-        self.paletteResetBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
-        self.paletteResetBtn.setTarget_(self); self.paletteResetBtn.setAction_("resetPaletteHotkey:")
-        content.addSubview_(self.paletteResetBtn)
-        state["y"] -= 36
+            btn = _new_button("重新录制", FIELD_R - BTN1_W - BTN_W - BTN_GAP, state["y"], BTN1_W, 26)
+            btn.setTarget_(self)
+            btn.setAction_(capture_sel)
+            view.addSubview_(btn)
+            setattr(self, btn_attr, btn)
 
-        label("截图快捷键")
-        self.mapField = _style_hotkey_field(
-            NSTextField.textFieldWithString_(symbol_for(str(self.app.config_get("map_hotkey", ""))))
-        )
-        self.mapField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
-        content.addSubview_(self.mapField)
-        self.mapRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
-        self.mapRecordBtn.setTarget_(self); self.mapRecordBtn.setAction_("startMapCapture:")
-        content.addSubview_(self.mapRecordBtn)
-        self.mapResetBtn = _new_button("恢复默认", 368, state["y"], 92, 26)
-        self.mapResetBtn.setTarget_(self); self.mapResetBtn.setAction_("resetMapHotkey:")
-        content.addSubview_(self.mapResetBtn)
-        state["y"] -= 48
+            reset = _new_button("恢复默认", BTN2_X, state["y"], BTN_W, 26)
+            reset.setTarget_(self)
+            reset.setAction_(reset_sel)
+            view.addSubview_(reset)
+            setattr(self, reset_attr, reset)
+            state["y"] -= 36
 
+        state["y"] -= 12
         lb = _label("开机自启")
-        lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7)); content.addSubview_(lb)
-        self.loginToggleBtn = _new_checkbox("", 140, state["y"], 200)
+        lb.setFrameOrigin_(NSMakePoint(LABEL_X, state["y"] + 7))
+        view.addSubview_(lb)
+        self._login_on = _login_item_cached()
+        self.loginToggleBtn = _new_choice("", FIELD_X, state["y"] - 2, 28, on=self._login_on, checked=True)
         self.loginToggleBtn.setTarget_(self); self.loginToggleBtn.setAction_("loginChanged:")
-        self.loginToggleBtn.setState_(1 if _login_item_enabled() else 0)
-        content.addSubview_(self.loginToggleBtn)
+        view.addSubview_(self.loginToggleBtn)
+        if not _LOGIN_CACHE["checked"]:
+            _refresh_login_item_async(self)
         return view
 
     def _build_output(self):
@@ -598,26 +721,24 @@ class SettingsPanel(NSObject):
         view = self._section_frame()
         self._section_header(view, "模型")
         state = self._section_state()
-        lb = _label("精度模式"); lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7)); view.addSubview_(lb)
+        lb = _label("精度模式"); lb.setFrameOrigin_(NSMakePoint(LABEL_X, state["y"] + 7)); view.addSubview_(lb)
         cur = str(self.app.config_get("mode", "base"))
-        self.modeBaseBtn = _new_radio("标准 base", 140, state["y"], 130)
+        self.modeBaseBtn = _new_choice("标准 base", FIELD_X, state["y"], 160, on=(cur != "max"))
         self.modeBaseBtn.setTarget_(self); self.modeBaseBtn.setAction_("precisionChanged:")
         view.addSubview_(self.modeBaseBtn)
-        self.modeMaxBtn = _new_radio("高精度 turbo", 282, state["y"], 150)
+        self.modeMaxBtn = _new_choice("高精度 turbo", FIELD_X + 168, state["y"], 160, on=(cur == "max"))
         self.modeMaxBtn.setTarget_(self); self.modeMaxBtn.setAction_("precisionChanged:")
         view.addSubview_(self.modeMaxBtn)
-        (self.modeMaxBtn if cur == "max" else self.modeBaseBtn).setState_(1)
         state["y"] -= 36
 
-        lb = _label("模型量化"); lb.setFrameOrigin_(NSMakePoint(24, state["y"] + 7)); view.addSubview_(lb)
+        lb = _label("模型量化"); lb.setFrameOrigin_(NSMakePoint(LABEL_X, state["y"] + 7)); view.addSubview_(lb)
         cur_v = str(self.app.config_get("model_variant", "fp16"))
-        self.variantFp16Btn = _new_radio("fp16", 140, state["y"], 130)
+        self.variantFp16Btn = _new_choice("fp16", FIELD_X, state["y"], 160, on=(cur_v != "q4"))
         self.variantFp16Btn.setTarget_(self); self.variantFp16Btn.setAction_("variantChanged:")
         view.addSubview_(self.variantFp16Btn)
-        self.variantQ4Btn = _new_radio("q4 省内存", 282, state["y"], 150)
+        self.variantQ4Btn = _new_choice("q4 省内存", FIELD_X + 168, state["y"], 160, on=(cur_v == "q4"))
         self.variantQ4Btn.setTarget_(self); self.variantQ4Btn.setAction_("variantChanged:")
         view.addSubview_(self.variantQ4Btn)
-        (self.variantQ4Btn if cur_v == "q4" else self.variantFp16Btn).setState_(1)
         state["y"] -= 36
 
         _add_popup_row(self, view, state, "model_idle_unload_min")
@@ -626,32 +747,32 @@ class SettingsPanel(NSObject):
     def _build_permissions(self):
         view = self._section_frame()
         self._section_header(view, "权限")
-        y = 470
+        y = self._section_state()["y"]
         ax_ok = ins.accessibility_trusted(prompt=False)
         label = "辅助功能：已授权" if ax_ok else "辅助功能未授权——请在列表中勾选 Thistelles"
         self.axStatus = NSTextField.labelWithString_(label)
-        self.axStatus.setFrame_(NSMakeRect(24, y, 360, 18))
+        self.axStatus.setFrame_(NSMakeRect(LABEL_X, y, BTN2_X - LABEL_X - 12, 18))
         self.axStatus.setFont_(NSFont.systemFontOfSize_(12))
         self.axStatus.setTextColor_(
             NSColor.colorWithCalibratedWhite_alpha_(0.55, 1) if ax_ok else NSColor.systemRedColor()
         )
         view.addSubview_(self.axStatus)
         if not ax_ok:
-            self.axBtn = _new_button("前往授权", 400, y - 4, 92, 24)
+            self.axBtn = _new_button("前往授权", BTN2_X, y - 4, BTN_W, 24)
             self.axBtn.setTarget_(self); self.axBtn.setAction_("openAccessibility:")
             view.addSubview_(self.axBtn)
         y -= 40
         screen_ok = _screen_recording_ok()
         label = "屏幕录制：已授权（Map 截图可用）" if screen_ok else "屏幕录制未授权——Map 截图不可用"
         self.screenStatus = NSTextField.labelWithString_(label)
-        self.screenStatus.setFrame_(NSMakeRect(24, y, 360, 18))
+        self.screenStatus.setFrame_(NSMakeRect(LABEL_X, y, BTN2_X - LABEL_X - 12, 18))
         self.screenStatus.setFont_(NSFont.systemFontOfSize_(12))
         self.screenStatus.setTextColor_(
             NSColor.colorWithCalibratedWhite_alpha_(0.55, 1) if screen_ok else NSColor.systemRedColor()
         )
         view.addSubview_(self.screenStatus)
         if not screen_ok:
-            self.screenBtn = _new_button("前往授权", 400, y - 4, 92, 24)
+            self.screenBtn = _new_button("前往授权", BTN2_X, y - 4, BTN_W, 24)
             self.screenBtn.setTarget_(self); self.screenBtn.setAction_("openScreenRecording:")
             view.addSubview_(self.screenBtn)
         return view
@@ -659,25 +780,31 @@ class SettingsPanel(NSObject):
     def _build_about(self):
         view = self._section_frame()
         self._section_header(view, "关于")
-        y = 470
+        y = self._section_state()["y"]
+        # 关于页是一列整宽的行：左缘与标题齐，右缘与其它页收在同一条线。
         for title, sel in (
             ("自定义词典", "openCorrections:"),
             ("数据目录", "openDataDir:"),
             ("更换目录", "chooseDataDir:"),
-            ("⭐ GitHub", "openGitHub:"),
+            ("GitHub 仓库", "openGitHub:"),
         ):
-            b = _new_button(title, 24, y, 140, 30)
-            b.setTarget_(self); b.setAction_(sel)
+            b = NSButton.buttonWithTitle_target_action_(title, self, sel)
+            b.setFrame_(NSMakeRect(LABEL_X, y, FIELD_R - LABEL_X, 30))
+            b.setBordered_(False)
+            b.setAlignment_(0)
+            b.setFont_(NSFont.systemFontOfSize_(13))
+            b.setContentTintColor_(NSColor.colorWithCalibratedWhite_alpha_(0.82, 1.0))
             view.addSubview_(b)
-            y -= 40
+            y -= 38
         ver = NSTextField.labelWithString_(f"v{self.app.version_string()}")
-        ver.setFrame_(NSMakeRect(24, y, 200, 16))
+        ver.setFrame_(NSMakeRect(LABEL_X, y - 8, 200, 16))
         ver.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.42, 1))
         ver.setFont_(NSFont.systemFontOfSize_(11))
         view.addSubview_(ver)
         return view
 
     def _show_section(self, name):
+        self._current_section = name
         builders = {
             "常规": self._build_general,
             "输出": self._build_output,
@@ -691,7 +818,7 @@ class SettingsPanel(NSObject):
         for key, view in self._section_views.items():
             view.setHidden_(key != name)
         target = self._section_views[name]
-        self._content_host.setFrameSize_((560, 540))
+        self._content_host.setFrameSize_((SECTION_W, SECTION_H))
         scroll = getattr(self, "_content_scroll", None)
         if scroll is not None:
             view_h = float(scroll.contentView().frame().size.height)
@@ -705,10 +832,30 @@ class SettingsPanel(NSObject):
     # ── 事件路由 ─────────────────────────────────────────────────
 
     def closePressed_(self, sender):
-        # 无边框窗口没有 NSWindowStyleMaskClosable，performClose_ 不会关窗；
-        # 直接 close，才能触发 windowWillClose_ 并把 self.window 置空。
-        if self.window is not None:
-            self.window.close()
+        # 无边框窗口没有 NSWindowStyleMaskClosable，performClose_ 不会关窗。
+        # 不 close 而是 orderOut：窗口与控件树留着，下次打开不用重建（冷启 0.8s）。
+        if self.window is None:
+            return
+        if self.capturing:
+            self._finish_capture(cancel=True)
+        self.window.orderOut_(None)
+        self._demote_policy()
+
+    def _reset_sections(self):
+        """重开设置：丢掉旧分区视图，重建当前分区，配置与权限状态重新同步。"""
+        for view in list(getattr(self, "_section_views", {}).values()):
+            try:
+                view.removeFromSuperview()
+            except Exception:
+                pass
+        self._section_views = {}
+        self.popups = {}
+        self.popupValues = {}
+        self.mic_device_names = []
+        self.axStatus = None
+        self.screenStatus = None
+        name = getattr(self, "_current_section", "常规")
+        self._show_section(name)
 
     def sectionPressed_(self, sender):
         self._show_section(str(sender.representedObject() or ""))
@@ -724,10 +871,14 @@ class SettingsPanel(NSObject):
 
     def precisionChanged_(self, sender):
         value = "max" if sender == self.modeMaxBtn else "base"
+        _paint_choice(self.modeBaseBtn, value != "max")
+        _paint_choice(self.modeMaxBtn, value == "max")
         self.app.apply_config("mode", value)
 
     def variantChanged_(self, sender):
         value = "q4" if sender == self.variantQ4Btn else "fp16"
+        _paint_choice(self.variantFp16Btn, value != "q4")
+        _paint_choice(self.variantQ4Btn, value == "q4")
         self.app.apply_config("model_variant", value)
 
     def keyModeChanged_(self, sender):
@@ -735,10 +886,27 @@ class SettingsPanel(NSObject):
         self.app.apply_config("hotkey_mode", value)
 
     def loginChanged_(self, sender):
-        enabled = int(sender.state()) == 1
+        enabled = not bool(getattr(self, "_login_on", False))
+        self._login_touched = True
+        self._login_on = enabled
+        _paint_choice(sender, enabled, checked=True)
         if not _login_set_enabled(enabled):
-            sender.setState_(0 if enabled else 1)  # 失败回滚勾选态
+            self._login_on = not enabled  # 失败回滚勾选态
+            _paint_choice(sender, self._login_on, checked=True)
             logger.warning("settings: login item toggle failed")
+
+    def loginItemRefreshed_(self, sender):
+        """后台查完登录项：没被用户动过才覆盖勾选态。"""
+        if getattr(self, "_login_touched", False):
+            return
+        btn = getattr(self, "loginToggleBtn", None)
+        if btn is None:
+            return
+        try:
+            self._login_on = bool(sender.boolValue())
+            _paint_choice(btn, self._login_on, checked=True)
+        except Exception:
+            logger.debug("settings: login item refresh apply failed", exc_info=True)
 
     # ── 快捷键捕获 ───────────────────────────────────────────────
     # 成熟做法（Raycast/Superwhisper 同类）：捕获期全局吞键——
