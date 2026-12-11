@@ -365,12 +365,6 @@ class VoiceInputApp(rumps.App):
         self._settings_item.set_callback(lambda _: self.open_settings())
 
         self._templates_panel = None
-        self._snippets_item = rumps.MenuItem(self._tr("snippets_open"))
-        self._snippets_item.set_callback(lambda _: self.open_snippets())
-
-        self._templates_item = rumps.MenuItem(self._tr("templates_open"))
-        self._templates_item.set_callback(lambda _: self.open_templates())
-
         self._profile_export_item = rumps.MenuItem(self._tr("profile_export"))
         self._profile_export_item.set_callback(self._on_profile_export)
         self._profile_import_item = rumps.MenuItem(self._tr("profile_import"))
@@ -382,8 +376,6 @@ class VoiceInputApp(rumps.App):
             None,
             self._history_menu,
             self._settings_item,
-            self._snippets_item,
-            self._templates_item,
             None,
             self._profile_export_item,
             self._profile_import_item,
@@ -1621,7 +1613,6 @@ class VoiceInputApp(rumps.App):
         self._refresh_toggle_title()
         self._palette_item.title = self._tr("palette")
         self._settings_item.title = self._tr("settings_open")
-        self._snippets_item.title = self._tr("snippets_open")
         self._history_menu.title = self._tr("history")
         self._history_search_item.title = self._tr("history_search")
         self._history_export_item.title = self._tr("history_export")
