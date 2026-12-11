@@ -72,3 +72,60 @@ def parse(fields: list[dict], text: str) -> tuple[list[str], list[bool]]:
         values.append(value)
         secret.append(kind == "secret")
     return values, secret
+
+
+# ── 行内编辑辅助（select / checkbox） ─────────────────────────────
+
+def line_index(text: str, cursor: int) -> int:
+    """光标在第几行（0 基）。"""
+    cursor = max(0, min(int(cursor), len(text)))
+    return text.count("\n", 0, cursor)
+
+
+def line_range(text: str, line: int) -> tuple[int, int]:
+    """第 line 行（0 基）在全文里的 [start, end)。"""
+    lines = text.split("\n")
+    if not (0 <= line < len(lines)):
+        return (0, 0)
+    start = sum(len(x) + 1 for x in lines[:line])
+    return start, start + len(lines[line])
+
+
+def field_for_line(fields: list[dict], index: int) -> dict | None:
+    fields = schema.normalize(fields)
+    return fields[index] if 0 <= index < len(fields) else None
+
+
+def cycle_select(fields: list[dict], text: str, index: int, delta: int) -> str | None:
+    field = field_for_line(fields, index)
+    if not field or field.get("type") != "select":
+        return None
+    options = field.get("options") or []
+    if not options:
+        return None
+    start, end = line_range(text, index)
+    line = text[start:end]
+    current = ""
+    if "‹" in line and "›" in line:
+        current = line.split("‹", 1)[1].split("›", 1)[0]
+    try:
+        pos = options.index(current)
+    except ValueError:
+        pos = 0
+    value = options[(pos + (1 if delta > 0 else -1)) % len(options)]
+    new_line = f"{field['label']}：‹{value}›"
+    return text[:start] + new_line + text[end:]
+
+
+def toggle_checkbox(fields: list[dict], text: str, index: int) -> str | None:
+    field = field_for_line(fields, index)
+    if not field or field.get("type") != "checkbox":
+        return None
+    start, end = line_range(text, index)
+    line = text[start:end]
+    stripped = line.lstrip()
+    if not stripped.startswith("["):
+        return None
+    mark = " " if stripped.startswith("[x]") else "x"
+    prefix = line[: len(line) - len(stripped)]
+    return text[:start] + prefix + f"[{mark}]" + stripped[3:] + text[end:]

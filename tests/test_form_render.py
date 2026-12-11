@@ -32,6 +32,25 @@ class Render(unittest.TestCase):
         self.assertEqual(values, ["qa", "", "prod", "false", ""])
         self.assertEqual(secret, [False, True, False, False, False])
 
+    def test_cycle_select(self):
+        text = R.render(FIELDS)
+        after = R.cycle_select(FIELDS, text, 2, 1)
+        self.assertIn("环境：‹prod›", after)
+        back = R.cycle_select(FIELDS, after, 2, -1)
+        self.assertIn("环境：‹dev›", back)
+
+    def test_toggle_checkbox(self):
+        text = R.render(FIELDS)
+        after = R.toggle_checkbox(FIELDS, text, 3)
+        self.assertIn("[ ] 记住我", after)
+        back = R.toggle_checkbox(FIELDS, after, 3)
+        self.assertIn("[x] 记住我", back)
+
+    def test_line_index_and_range(self):
+        text = "a\nbb\nccc"
+        self.assertEqual(R.line_index(text, 4), 1)
+        self.assertEqual(R.line_range(text, 1), (2, 4))
+
     def test_unknown_select_falls_back_to_default(self):
         values, _ = R.parse(FIELDS, "环境：‹staging›")
         self.assertEqual(values[2], "staging")

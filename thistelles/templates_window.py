@@ -24,7 +24,8 @@ class TemplatesPanel(snippets_window.SnippetsPanel):
     """把片段窗口的数据源换成模板。"""
 
     def _reload_rows(self):
-        table = tpl.all_templates()
+        # 表单的字段与类型在 ⌘E 侧面板编辑；旧窗口只留文本模板。
+        table = [t for t in tpl.all_templates() if not t.get("fields")]
         self._tokens = [t["name"] for t in table]
         if self.table is not None:
             self.table.reloadData()

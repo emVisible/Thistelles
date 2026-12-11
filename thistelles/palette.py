@@ -1405,6 +1405,27 @@ class Palette(NSObject):
             # ⌥↩：重设这张表单的密码。没有这个入口，密码一旦存下就只能删表重建。
             self.app.reset_form_secret(self._form)
             return True
+        if self._form and not flags & FLAG_CMD and self.slip is not None:
+            from . import form_render
+
+            plain = self._plain()
+            selection = self.slip.selectedRange()
+            cursor = int(selection[0])
+            has_selection = bool(int(selection[1]))
+            keycode = int(event.keyCode())
+            new_text = None
+            if not has_selection:
+                index = form_render.line_index(plain, cursor)
+                if keycode in (123, 124) and flags & FLAG_ALT:
+                    new_text = form_render.cycle_select(
+                        self._form, plain, index, -1 if keycode == 123 else 1
+                    )
+                elif keycode == 49 and not flags & (FLAG_ALT | FLAG_CTRL | FLAG_SHIFT):
+                    new_text = form_render.toggle_checkbox(self._form, plain, index)
+            if new_text is not None:
+                if _apply_edit(self, (0, len(plain)), new_text):
+                    self.slip.setSelectedRange_((min(cursor, len(new_text)), 0))
+                return True
         key = self._snapshot_key(event)
         when = self._snapshot_when(key)
         name, result = self._capabilities.dispatch(key, when)

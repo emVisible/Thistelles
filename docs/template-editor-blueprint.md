@@ -79,9 +79,9 @@ M4 回归
 - [x] S2-T2 form_render：fields ↔ 行内文本 | Acceptance: 五类型往返；secret 只出圆点 | M1
 - [x] S2-T3 侧面板壳：`⌘E` 开关、贴右、不抢焦点 | Acceptance: 打开/关闭；input 仍可编辑 | M2
 - [x] S2-T4 字段行 UI：名称/类型/选项/删除/添加/上下移 | Acceptance: 新建三字段表单并保存 | M2
-- [ ] S2-T5 填写交互：select `⌥←/⌥→`、checkbox 空格 | Acceptance: 行内值变化；投递正确 | M3
-- [ ] S2-T6 旧「模板…」退场 | Acceptance: 菜单不再打开旧窗口 | M3
-- [ ] S2-T7 回归 | Acceptance: 现有 771 条 + 新增全过 | M4
+- [x] S2-T5 填写交互：select `⌥←/⌥→`、checkbox 空格 | Acceptance: 行内值变化；投递正确 | M3
+- [x] S2-T6 旧窗口只留文本模板 | Acceptance: 菜单显示「文本模板…」；表单不在旧窗口出现 | M3
+- [x] S2-T7 回归 | Acceptance: 现有 771 条 + 新增全过 | M4
 
 ## 6. 验收
 
@@ -102,3 +102,5 @@ M4 回归
 ## 8. Change Log / 变更记录
 
 - 2026-12-10 v1.0：确认行内符号方案，任务拆分。
+- 2026-12-10 v1.1：S2-T6 从「退场」改成「只留文本模板」。删掉旧窗口会让
+  文本模板没有正文编辑器；表单已经走 ⌘E 侧面板，旧窗口保留最后一项能力。
