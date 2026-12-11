@@ -10,6 +10,18 @@
 > 也不会让 Keychain 每次弹窗**。`guide.sh install` 第二次起会跳过 bundle 重建。
 > 如果证书丢了，`guide.sh install` 会重新生成一次，届时授权还会再重置一次。
 
+## 表单填充（2026-12-10）
+
+模板支持第二种交付：**表单**。
+
+- 在模板编辑器里写 `密码：{{secret}}`，保存时自动生成 `fields`，菜单显示 `[表单]`
+- 面板里 `{{secret}}` 渲染成 `••••••` 骨架；账号等 `{插值位}` 正常填
+- 送出：文本 Cmd+V + Tab；密码合成键入，不走剪贴板；前台变了即停
+- 密码只在 Keychain（service `com.thistelles.forms`）；⌥↩ 可重设；删表单会清密码
+- 详细设计与任务：`docs/form-fill-system-design.md`、`docs/form-fill-blueprint.md`
+
+**未做**：多账号、密码字段被目标拒绝时的 concealed 剪贴板退路、自定义字段类型（选择/勾选）。
+
 > **2026-12-10 更新：** `main` 已到当天的提交（含 7 个交互修复与稳定签名）。uv 工具已重装（`uv tool install --reinstall .`），
 > site-packages 与仓库逐文件一致（含 `style.py`）；重启应用后生效。
 > 下面这一节写于 12-01，是当时的现状，不要当现在读；它后面的诊断记录同理。
