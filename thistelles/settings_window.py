@@ -254,15 +254,17 @@ def _new_button(title, x, y, w=104, h=26):
 
 
 def _new_radio(title, x, y, w):
-    b = _DarkRadio.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
-    b.setBordered_(False)
+    # 自绘 radio 曾在 drawRect_ 里抛 ObjC 异常导致点设置直接 SIGTRAP。
+    # 先回到原生控件，等自绘版本有独立离屏测试再换。
+    b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
+    b.setButtonType_(NSRadioButton)
     b.setTitle_(title)
     return b
 
 
 def _new_checkbox(title, x, y, w):
-    b = _DarkCheck.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
-    b.setBordered_(False)
+    b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
+    b.setButtonType_(NSSwitchButton)
     b.setTitle_(title)
     return b
 
