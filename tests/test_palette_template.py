@@ -109,6 +109,15 @@ class TemplateMode(unittest.TestCase):
         p._refresh_header()
         self.assertIn("[表单] 登录 · 账号密码", p.modeLabel.stringValue())
 
+    def test_form_body_is_editable_with_cursor_after_label(self):
+        p = self._panel()
+        self.assertTrue(p.enter_template(self.tpl.FORM_LOGIN_NAME))
+        self.assertIn("账号：", p._plain())
+        self.assertIn("密码：••••••", p._plain())
+        self.assertEqual(p.slip.selectedRange(), (3, 0))
+        p.slip.insertText_replacementRange_("qa@example.com", p.slip.selectedRange())
+        self.assertIn("账号：qa@example.com", p._plain())
+
     def test_send_form_uses_fields_not_one_block(self):
         from thistelles.palette import Palette
 
@@ -128,6 +137,25 @@ class TemplateMode(unittest.TestCase):
         p.slip.setString_("账号：qa@example.com\n密码：••••••")
         p.send()
         self.assertEqual(seen, [(["qa@example.com", ""], [False, True])])
+
+    def test_editor_opens_and_saves_a_form(self):
+        p = self._panel()
+        p.toggle_editor()
+        self.assertIsNotNone(p._editor, "⌘E 应该打开侧面板")
+        p._editor.close()
+        p._editor = None
+
+        errors = p._save_editor(
+            "侧面板表单",
+            [
+                {"key": "账号", "label": "账号", "type": "text"},
+                {"key": "密码", "label": "密码", "type": "secret"},
+            ],
+        )
+        self.assertEqual(errors, [])
+        got = self.tpl.get_template("侧面板表单")
+        self.assertEqual([f["type"] for f in got["fields"]], ["text", "secret"])
+        self.assertIn("侧面板表单", p._template_names)
 
     def test_form_values_keep_secret_blank(self):
         p = self._panel()

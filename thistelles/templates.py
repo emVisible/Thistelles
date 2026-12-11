@@ -17,7 +17,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from . import paths
-from . import template_schema
+from . import form_render, template_schema
 
 logger = logging.getLogger(__name__)
 
@@ -338,6 +338,39 @@ def save_template(name: str, body: str, db_path=None) -> bool:
     except Exception:
         logger.exception("templates: save failed")
         return False
+    finally:
+        conn.close()
+
+
+def save_form(name: str, fields: list[dict], db_path=None) -> list[str]:
+    """保存一份表单；返回校验错误，空列表表示成功。
+
+    fields 是真相，body 只是给旧路径看的渲染结果。
+    """
+    name = (name or "").strip()
+    if not name:
+        return ["名称不能为空"]
+    fields = template_schema.normalize(fields)
+    problems = template_schema.validate(fields)
+    if problems:
+        return problems
+    body = form_render.render(fields)
+    try:
+        conn = _connect(db_path)
+    except Exception:
+        return ["打不开模板库"]
+    try:
+        conn.execute(
+            "INSERT INTO template (name, body, fields) VALUES (?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET body = excluded.body, "
+            "fields = excluded.fields",
+            (name, body, template_schema.dump(fields)),
+        )
+        conn.commit()
+        return []
+    except Exception:
+        logger.exception("templates: save form failed")
+        return ["保存失败"]
     finally:
         conn.close()
 

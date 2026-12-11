@@ -77,8 +77,8 @@ M4 回归
 
 - [x] S2-T1 schema v2：type/options/default/required + 旧数据迁移 | Acceptance: 旧 fields 读出补 type；JSON 往返 | M1
 - [x] S2-T2 form_render：fields ↔ 行内文本 | Acceptance: 五类型往返；secret 只出圆点 | M1
-- [ ] S2-T3 侧面板壳：`⌘E` 开关、贴右、不抢焦点 | Acceptance: 打开/关闭；input 仍可编辑 | M2
-- [ ] S2-T4 字段行 UI：名称/类型/选项/删除/添加/上下移 | Acceptance: 新建三字段表单并保存 | M2
+- [x] S2-T3 侧面板壳：`⌘E` 开关、贴右、不抢焦点 | Acceptance: 打开/关闭；input 仍可编辑 | M2
+- [x] S2-T4 字段行 UI：名称/类型/选项/删除/添加/上下移 | Acceptance: 新建三字段表单并保存 | M2
 - [ ] S2-T5 填写交互：select `⌥←/⌥→`、checkbox 空格 | Acceptance: 行内值变化；投递正确 | M3
 - [ ] S2-T6 旧「模板…」退场 | Acceptance: 菜单不再打开旧窗口 | M3
 - [ ] S2-T7 回归 | Acceptance: 现有 771 条 + 新增全过 | M4

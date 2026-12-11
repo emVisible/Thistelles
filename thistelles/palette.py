@@ -673,6 +673,7 @@ class Palette(NSObject):
         self._template_forms = {}    # name -> fields（None 表示文本模板）
         self._template_pick = None   # 菜单高亮的序号
         self._form = None            # 当前进入的表单 fields；None = 文本模板
+        self._editor = None          # 侧面板（模板/表单编辑）
         self._editing_token = None
         self._return_held = False
         # 能力注册表：这里登记面板「能做什么」。新增能力只改这一处，
@@ -871,6 +872,9 @@ class Palette(NSObject):
                 self._focus_slip()
 
     def _shut_down(self, restore):
+        if self._editor is not None:
+            self._editor.close()
+            self._editor = None
         was = self._open
         self._open = False
         self._snippet_edit = False
@@ -909,6 +913,44 @@ class Palette(NSObject):
         win.animator().setAlphaValue_(0.0)
         win.animator().setFrame_display_(end, False)
         NSAnimationContext.endGrouping()
+
+    def toggle_editor(self):
+        """⌘E：开/关模板侧面板。"""
+        if self._editor is not None:
+            self._editor.close()
+            self._editor = None
+            return
+        from . import template_editor, templates as tpl
+
+        name = None
+        if self._template:
+            name = self._template.get("name")
+        elif self._template_pick is not None and 0 <= self._template_pick < len(self._template_names):
+            name = self._template_names[self._template_pick]
+        data = tpl.get_template(name) if name else None
+        panel = template_editor.TemplateEditorPanel(
+            self._save_editor, None, self._editor_closed
+        )
+        frame = self.window.frame()
+        panel.open(
+            data,
+            (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height),
+        )
+        self._editor = panel
+
+    def _save_editor(self, name, fields):
+        from . import templates as tpl
+
+        errors = tpl.save_form(name, fields)
+        if errors:
+            return errors
+        self._load_template_names()
+        self._refresh_header()
+        return []
+
+    def _editor_closed(self):
+        self._editor = None
+        self._focus_slip()
 
     def _form_values(self, text):
         """把表单正文按字段标签拆成值；密码不取正文（正文里是圆点）。"""
@@ -1351,6 +1393,9 @@ class Palette(NSObject):
         （能力自己声明）、认领之后要做什么（返回动作名，这里执行）。
         """
         flags = int(event.modifierFlags())
+        if flags & FLAG_CMD and not flags & FLAG_SHIFT and int(event.keyCode()) == 14:
+            self.toggle_editor()
+            return True
         if (
             self._form
             and int(event.keyCode()) in (36, 76)
@@ -1568,10 +1613,23 @@ class Palette(NSObject):
         data = tpl.get_template(name)
         if data is None:
             return False
-        segments = tpl.parse(tpl.render_body(data["body"]))
+        from . import form_render
+
+        is_form = bool(data.get("fields"))
+        if is_form:
+            rendered = form_render.render(data["fields"])
+        else:
+            rendered = tpl.render_body(data["body"])
+        segments = tpl.parse(rendered)
         body = "".join(s.value if s.kind == "text" else "" for s in segments)
-        spans = tpl.skeleton_spans(segments)
-        slots = tpl.slot_positions(segments)
+        # 表单的值是自由文本，不能整段标成骨架；先不加骨架标记，
+        # 光标落到第一个字段的值后面（标签仍可被误删，v1 接受）。
+        spans = [] if is_form else tpl.skeleton_spans(segments)
+        slots = [] if is_form else tpl.slot_positions(segments)
+        cursor = 0
+        if is_form and data.get("fields"):
+            first = data["fields"][0].get("label") or ""
+            cursor = len(first) + 1  # 标签 + 冒号
 
         slip = self.slip
         if slip is None:
@@ -1602,7 +1660,10 @@ class Palette(NSObject):
         self._pick = None
         self._slot_values = {}
         self._restyle()
-        self._goto_slot(0)
+        if slots:
+            self._goto_slot(0)
+        elif slip is not None:
+            slip.setSelectedRange_((cursor, 0))
         self._refresh_rows()
         self._focus_slip()
         return True
