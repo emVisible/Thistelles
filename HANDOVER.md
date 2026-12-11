@@ -4,7 +4,13 @@
 
 ---
 
-> **2026-12-10 更新：** `main` 已到 `4f07712`。uv 工具已重装（`uv tool install --reinstall .`），
+> **2026-12-10 稳定签名：** `.app` 现在用本地自签名证书 `Thistelles Local` 签（`~/.thistelles/signing/`，
+> 登录钥匙串里有一条 codeSign 信任）。`codesign -d -r-` 的 designated requirement 是
+> `identifier "com.thistelles.app" and certificate leaf = H"…"`，不再含 cdhash——**重建不会重置辅助功能授权，
+> 也不会让 Keychain 每次弹窗**。`guide.sh install` 第二次起会跳过 bundle 重建。
+> 如果证书丢了，`guide.sh install` 会重新生成一次，届时授权还会再重置一次。
+
+> **2026-12-10 更新：** `main` 已到当天的提交（含 7 个交互修复与稳定签名）。uv 工具已重装（`uv tool install --reinstall .`），
 > site-packages 与仓库逐文件一致（含 `style.py`）；重启应用后生效。
 > 下面这一节写于 12-01，是当时的现状，不要当现在读；它后面的诊断记录同理。
 

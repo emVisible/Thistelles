@@ -6,6 +6,11 @@ cd "$(dirname "$0")"
 APP="Thistelles"
 APP_BUNDLE="/Applications/Thistelles.app"
 DATA_DIR="$HOME/.voice-input"
+# 稳定代码签名身份。ad-hoc 签名的 designated requirement 是 cdhash，
+# 每次重建都变；Keychain ACL 与辅助功能授权都因此失效。
+# 用一张本地自签名证书签，requirement 变成 identifier + 证书，跨重建稳定。
+SIGN_ID="Thistelles Local"
+SIGN_DIR="$HOME/.thistelles/signing"
 # 双引擎时代的旧 CT2 large-v3 缓存保留在 purge 列表中，便于一次性释放磁盘
 MODEL_CACHES=(
     "$HOME/.cache/huggingface/hub/models--Systran--faster-whisper-large-v3"
@@ -119,6 +124,45 @@ _resolve_path() {
     echo "$p"
 }
 
+_signing_identity() {
+    local ids
+    ids="$(security find-identity -v -p codesigning \
+        "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null || true)"
+    [[ "$ids" == *"\"${SIGN_ID}\""* ]]
+}
+
+_signature_authority() {
+    codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 \
+        | awk -F= '/^Authority=/{a=$2} END{print a}'
+}
+
+_ensure_signing_identity() {
+    _signing_identity && return 0
+    mkdir -p "$SIGN_DIR" && chmod 700 "$SIGN_DIR"
+    if [[ ! -f "$SIGN_DIR/cert.pem" || ! -f "$SIGN_DIR/key.pem" ]]; then
+        echo "==> 生成本地签名证书（${SIGN_ID}）"
+        openssl req -x509 -newkey rsa:2048 -keyout "$SIGN_DIR/key.pem" \
+            -out "$SIGN_DIR/cert.pem" -days 3650 -nodes \
+            -subj "/CN=${SIGN_ID}" \
+            -addext "keyUsage=critical,digitalSignature" \
+            -addext "extendedKeyUsage=codeSigning" \
+            -addext "basicConstraints=critical,CA:false" >/dev/null 2>&1 || return 1
+        openssl pkcs12 -export -out "$SIGN_DIR/id.p12" \
+            -inkey "$SIGN_DIR/key.pem" -in "$SIGN_DIR/cert.pem" \
+            -passout pass:thistelles >/dev/null 2>&1 || return 1
+    fi
+    chmod 600 "$SIGN_DIR/key.pem" "$SIGN_DIR/id.p12" 2>/dev/null || true
+    if ! _signing_identity; then
+        # 只信任 codeSign 这一种用途，不给整张证书系统级信任。
+        security add-trusted-cert -r trustRoot -p codeSign \
+            -k "$HOME/Library/Keychains/login.keychain-db" "$SIGN_DIR/cert.pem" || true
+        security import "$SIGN_DIR/id.p12" \
+            -k "$HOME/Library/Keychains/login.keychain-db" \
+            -P thistelles -T /usr/bin/codesign >/dev/null 2>&1 || return 1
+    fi
+    _signing_identity
+}
+
 _rm_app_bundle() {
     # 上一次安装会把 stdlib 设成只读（让 cdhash 稳定）。直接 rm -rf 会因为
     # Permission denied 中途退出，留下一个只有 Contents/lib 的半截 bundle——
@@ -171,12 +215,13 @@ _make_app() {
         echo "==> THISTELLES_REBUILD=1 → 强制重建"
     elif [[ -d "$APP_BUNDLE" && -f "$stamp_file" ]] && [[ "$(cat "$stamp_file" 2>/dev/null)" == "$want_stamp" ]]; then
         local same_hash; same_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' || true)"
-        if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
+        if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1 \
+            && [[ "$(_signature_authority)" == "${SIGN_ID}" ]]; then
             echo "==> $APP 无需重建（运行时与版本未变，cdhash ${same_hash:0:12} 保持不变）"
             echo "    代码更新已通过 site-packages 生效；辅助功能授权仍然有效。"
             return 0
         fi
-        echo "==> $APP 签名已损坏，重建"
+        echo "==> 签名损坏或仍是 ad-hoc 身份，重建"
     fi
 
     echo "==> Building $APP_BUNDLE (v$ver)"
@@ -359,15 +404,27 @@ PLIST
     # 首次启动需重新授权一次（应用会主动弹窗引导）。
     if command -v codesign &>/dev/null; then
         local cs_log; cs_log="$(mktemp)"
+        local sign_with="-"
+        if _ensure_signing_identity; then
+            sign_with="${SIGN_ID}"
+            echo "==> Signing with stable identity: ${SIGN_ID}"
+        else
+            echo "==> Warning: 稳定签名证书不可用，退回 ad-hoc"
+            echo "    后果：每次重建后辅助功能与 Keychain 授权都会失效。"
+        fi
         # 内层解释器必须携带与 bundle 一致的标识符——TCC 按发起调用的
         # 可执行文件身份匹配授权，--deep 自动派生的随机标识会导致
-        # 「列表已勾选却始终未授权」的身份漂移
-        if ! codesign --force --sign - --identifier com.thistelles.app \
+        # 「列表已勾选却始终未授权」的身份漂移。
+        if ! codesign --force --sign "$sign_with" --identifier com.thistelles.app \
                 "$APP_BUNDLE/Contents/MacOS/PythonRuntime" 2>"$cs_log"; then
             echo "==> Warning: inner codesign failed:"; sed 's/^/    /' "$cs_log"
         fi
-        if codesign --force --sign - "$APP_BUNDLE" 2>>"$cs_log"; then
-            echo "==> Bundle ad-hoc signed (id=com.thistelles.app)"
+        if codesign --force --deep --sign "$sign_with" "$APP_BUNDLE" 2>>"$cs_log"; then
+            if [[ "$sign_with" != "-" ]]; then
+                echo "==> Bundle signed (${SIGN_ID})"
+            else
+                echo "==> Bundle ad-hoc signed (id=com.thistelles.app)"
+            fi
         else
             echo "==> Warning: codesign failed:"
             sed 's/^/    /' "$cs_log"
@@ -742,6 +799,16 @@ cmd_doctor() {
         granted)   echo "✅ 辅助功能已授权（TCC 条目包含当前 cdhash）" ;;
         *)         echo "⚠️  授权状态未知（TCC 对得上，但应用还没写过 ax_trusted 日志）" ;;
     esac
+
+    # 4b) 签名身份：ad-hoc 的 designated requirement 是 cdhash，
+    #     重建一次就换身份，辅助功能与 Keychain 授权都会跟着失效。
+    local auth; auth="$(_signature_authority)"
+    if [[ "$auth" == "${SIGN_ID}" ]]; then
+        echo "✅ 稳定签名（${auth}）—— 重建不会让授权失效"
+    else
+        echo "⚠️  签名身份是 ${auth:-ad-hoc} —— 每次重建都会让辅助功能/Keychain 授权失效"
+        warn=$((warn+1))
+    fi
 
     # 5) 热键注册状态（取最近日志判定）
     local hk_line=""; hk_line="$(grep "hotkey:" ~/.voice-input/app.log 2>/dev/null | tail -5 | grep -E "ready|updated|failed" | tail -1 || true)"
