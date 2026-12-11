@@ -220,6 +220,30 @@ def _label(text):
     return tf
 
 
+def _style_hotkey_field(field):
+    field.setEditable_(False)
+    field.setSelectable_(False)
+    field.setBordered_(False)
+    field.setBezeled_(False)
+    field.setDrawsBackground_(False)
+    field.setBackgroundColor_(NSColor.clearColor())
+    field.setAlignment_(NSTextAlignmentCenter)
+    field.setFont_(NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5))
+    field.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.92, 1.0))
+    field.setWantsLayer_(True)
+    if field.layer() is not None:
+        field.layer().setBackgroundColor_(
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.06).CGColor()
+        )
+        field.layer().setCornerRadius_(7)
+    try:
+        field.cell().setDrawsBackground_(False)
+        field.cell().setBackgroundColor_(NSColor.clearColor())
+    except Exception:
+        pass
+    return field
+
+
 def _new_button(title, x, y, w=104, h=26):
     b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, h))
     b.setBordered_(False)
@@ -569,15 +593,12 @@ class SettingsPanel(NSObject):
         mark("常规")
         # ── 录音快捷键 ──
         add_label_row("录音快捷键")
-        self.hotkeyField = NSTextField.textFieldWithString_(
-            symbol_for(str(self.app.config_get("hotkey", "")))
+        self.hotkeyField = _style_hotkey_field(
+            NSTextField.textFieldWithString_(
+                symbol_for(str(self.app.config_get("hotkey", "")))
+            )
         )
-        self.hotkeyField.setFrame_(NSMakeRect(140, state["y"], 128, 26))
-        self.hotkeyField.setEditable_(False)
-        self.hotkeyField.setBordered_(True)
-        self.hotkeyField.setFont_(
-            NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5)
-        )
+        self.hotkeyField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
         content.addSubview_(self.hotkeyField)
 
         self.rerecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
@@ -593,15 +614,12 @@ class SettingsPanel(NSObject):
 
         # ── 输入面板快捷键（与录音热键共用同一个 event tap）──
         add_label_row("输入快捷键")
-        self.paletteField = NSTextField.textFieldWithString_(
-            symbol_for(str(self.app.config_get("palette_hotkey", "")))
+        self.paletteField = _style_hotkey_field(
+            NSTextField.textFieldWithString_(
+                symbol_for(str(self.app.config_get("palette_hotkey", "")))
+            )
         )
-        self.paletteField.setFrame_(NSMakeRect(140, state["y"], 128, 26))
-        self.paletteField.setEditable_(False)
-        self.paletteField.setBordered_(True)
-        self.paletteField.setFont_(
-            NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5)
-        )
+        self.paletteField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
         content.addSubview_(self.paletteField)
 
         self.paletteRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
@@ -617,17 +635,12 @@ class SettingsPanel(NSObject):
 
         # ── Map 快捷键（截图 + 状态行）──
         add_label_row("截图快捷键")
-        self.mapField = NSTextField.textFieldWithString_(
-            symbol_for(str(self.app.config_get("map_hotkey", "")))
+        self.mapField = _style_hotkey_field(
+            NSTextField.textFieldWithString_(
+                symbol_for(str(self.app.config_get("map_hotkey", "")))
+            )
         )
-        self.mapField.setFrame_(NSMakeRect(140, state["y"], 128, 26))
-        self.mapField.setEditable_(False)
-        self.mapField.setSelectable_(False)
-        self.mapField.setAlignment_(NSTextAlignmentCenter)
-        self.mapField.setBordered_(True)
-        self.mapField.setFont_(
-            NSFont.monospacedDigitSystemFontOfSize_weight_(13, 0.5)
-        )
+        self.mapField.setFrame_(NSMakeRect(140, state["y"], 128, 28))
         content.addSubview_(self.mapField)
 
         self.mapRecordBtn = _new_button("重新录制", 276, state["y"], 84, 26)
