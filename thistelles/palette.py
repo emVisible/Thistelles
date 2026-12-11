@@ -932,6 +932,7 @@ class Palette(NSObject):
 
     def send(self):
         text = self._plain().replace("\ufffc", "").strip()
+        logger.info("palette: send (form=%s)", bool(self._form))
         has_images = self.attachment_count() > 0
         # 有图时即使没有文字也要能送出——一张截图本身就是内容。
         if not text and not has_images:
@@ -1552,6 +1553,7 @@ class Palette(NSObject):
         """
         if self._return_held:
             return
+        logger.info("palette: send hold scheduled (form=%s)", bool(self._form))
         self._return_held = True
         self.performSelector_withObject_afterDelay_(
             "returnHeld", None, _RETURN_HOLD
