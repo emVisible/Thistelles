@@ -67,8 +67,9 @@ tier: standard
 
 ## 3.1 实现记录（2026-12-10）
 
-- P1：`guide.sh` 首次生成 `Thistelles Local`，requirement 为 identifier + certificate leaf；
-  第二次 install 跳过 bundle 重建，TCC 条目对得上证书。
+- P1：`guide.sh` 首次生成 `Thistelles Local`，requirement 为 identifier + certificate leaf。
+  2026-12-10 用 `THISTELLES_REBUILD=1` 强制重建一次：requirement 不变，
+  `doctor` 仍报辅助功能已授权、热键 ready——**重建不再重置授权**已实测。
 - P2：Chrome 本地表单实测：账号粘贴、密码合成键入、Tab 顺序落位；剪贴板 1s 后无密码。
 - S1-T2 没有做独立字段面板：表单直接复用模板正文与插值位，
   密码行是 `••••••` 骨架（不可编辑），值只在 Keychain。少一层 UI，也少一个要维护的窗口。
