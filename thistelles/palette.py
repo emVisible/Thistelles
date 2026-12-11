@@ -99,7 +99,7 @@ _UP = 126
 _LEFT = 123
 _RIGHT = 124
 _ROW_H = 34
-_LIST_CAP = 4
+_LIST_CAP = 5
 # 普通回车按住多久才送出。中文输入法里按一下回车是确认未上屏的字母，
 # 要给这一下留出「短按」的余地，抖一下不该把整段送走。
 _RETURN_HOLD = 0.4
@@ -653,6 +653,7 @@ class Palette(NSObject):
         self._pick = None
         self._rows = []
         self._row_notes = []
+        self._list_offset = 0  # 列表当前从第几行开始显示
         self._snippet_edit = False
         self._hidden_for_capture = False
         # 模板模式：进入后骨架不可删，Tab 在插值位之间跳。
@@ -2696,7 +2697,7 @@ class Palette(NSObject):
         w, h = WIN_W, WIN_H
         pad = _PAD
         header_h, thorn_h = 22, 28
-        list_h = _LIST_CAP * _ROW_H
+        list_h = _LIST_CAP * _ROW_H + 6
         gap = 8
         header_y = h - pad - header_h
         thorn_y = pad + list_h + gap
@@ -2890,10 +2891,17 @@ class Palette(NSObject):
             view.removeFromSuperview()
         width = float(self.listView.frame().size.width)
         row_h = _ROW_H
-        y = float(self.listView.frame().size.height) - row_h
-        for i, row in enumerate(self._rows):
-            if y < 0:
-                break
+        cap = _LIST_CAP
+        if self._pick is not None:
+            if self._pick < self._list_offset:
+                self._list_offset = self._pick
+            elif self._pick >= self._list_offset + cap:
+                self._list_offset = self._pick - cap + 1
+        self._list_offset = max(0, min(self._list_offset, max(0, len(self._rows) - cap)))
+        visible = self._rows[self._list_offset:self._list_offset + cap]
+        y = float(self.listView.frame().size.height) - row_h - 2
+        for offset_i, row in enumerate(visible):
+            i = self._list_offset + offset_i
             ripe = bool(row.get("ripe")) and row.get("kind") != "thorn"
             can_delete = self._snippet_edit and row.get("kind") == "snippet"
             btn_w = width - (88 if ripe else 72 if can_delete else 0)
