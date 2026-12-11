@@ -169,7 +169,7 @@ CREATE TABLE form (
 | --- | --- |
 | Tab 顺序和视觉顺序不一致 | 进入前提示「光标放第一个字段」；投递失败/串位时用户能立刻看到；不做自动纠正 |
 | 网页自定义控件不接 Tab | 非目标；v1 只覆盖标准输入框 |
-| 密码/敏感字段 | 非目标；文档明说不要把密码存进表单 |
+| 密码/敏感字段 | 已转到系统设计：[form-fill-system-design.md](form-fill-system-design.md)。密码走 Keychain 或加密库，不进 SQLite |
 | 用户切走窗口 | 投递前重新确认前台 pid；不一致就停 |
 | 多屏/全屏 | 与现有 `inserter` 同一套目标 pid 逻辑，不新增 |
 
@@ -184,6 +184,8 @@ CREATE TABLE form (
 5. 面板内 Tab 不误触发模板的插值位跳转；Esc 退出不投递。
 
 ---
+
+> 账号密码与「融进模板」的系统设计见 [form-fill-system-design.md](form-fill-system-design.md)。
 
 ## 8. 还没定的三件事
 
