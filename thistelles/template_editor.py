@@ -1,7 +1,7 @@
-"""模板/表单侧面板：只编辑定义，不负责填写。
+"""模板/表单编辑视图：内置在聚合 input 的窗口里，不是外置窗口。
 
-视图只发回调：on_save(name, fields)、on_delete(name)、on_close()。
-存储与投递在 palette / templates 里；这样新增字段类型不需要改窗口。
+视图只发回调：on_save(name, fields)、on_close()。
+存储与投递在 palette / templates；新增字段类型不需要改这里。
 """
 
 from __future__ import annotations
@@ -20,128 +20,153 @@ TYPE_LABELS = [
     ("勾选", "checkbox"),
 ]
 
+WIDTH = 380
 
-class TemplateEditorPanel:
-    """用组合方式搭一个 NSPanel；不继承 NSWindow，避免 PyObjC 类注册问题。"""
 
-    def __init__(self, on_save, on_delete, on_close):
+def _flipped_view_class():
+    """NSScrollView 的文档视图默认左下原点；不翻转，行会贴在底部。"""
+    global _FLIPPED
+    if _FLIPPED is not None:
+        return _FLIPPED
+    import objc
+    from AppKit import NSView
+
+    class _Flipped(NSView):
+        def isFlipped(self):
+            return True
+
+    _Flipped.isFlipped = objc.selector(_Flipped.isFlipped, signature=b"B@:")
+    _FLIPPED = _Flipped
+    return _Flipped
+
+
+_FLIPPED = None
+
+
+class TemplateEditorView:
+    """一块可以塞进 palette 内容视图的编辑面板。"""
+
+    def __init__(self, on_save, on_close):
         self.on_save = on_save
-        self.on_delete = on_delete
         self.on_close = on_close
-        self.window = None
+        self.view = None
         self._rows = []
-        self._name = None
         self._status = None
-        self._stack = None
         self._name_field = None
+        self._stack = None
 
-    # ── 生命周期 ──────────────────────────────────────────────
+    # ── 构建 ──────────────────────────────────────────────────
 
-    def open(self, template: dict | None, near: tuple[float, float, float, float]):
+    def build(self, template: dict | None, width: int = WIDTH, height: int = 600):
         from AppKit import (
-            NSBackingStoreBuffered,
             NSButton,
+            NSColor,
             NSMakeRect,
-            NSPanel,
             NSScrollView,
             NSStackView,
             NSTextField,
-            NSWindowStyleMaskClosable,
-            NSWindowStyleMaskTitled,
+            NSView,
         )
 
-        self._name = (template or {}).get("name") or ""
-        width, height = 380, 520
-        x, y = near[0] + near[2] + 10, near[1]
-        win = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(x, y, width, height),
-            NSWindowStyleMaskTitled | NSWindowStyleMaskClosable,
-            NSBackingStoreBuffered,
-            False,
-        )
-        win.setTitle_("模板编辑")
-        win.setReleasedWhenClosed_(False)
-        win.setLevel_(3)  # floating，跟着 palette
-        self.window = win
-        content = win.contentView()
+        container = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, width, height))
+        container.setWantsLayer_(True)
+        layer = container.layer()
+        if layer is not None:
+            layer.setBackgroundColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.055, 0.06, 0.07, 1.0
+                ).CGColor()
+            )
+        self.view = container
+
+        title = NSTextField.labelWithString_("编辑模板")
+        title.setFrame_(NSMakeRect(16, height - 42, 160, 20))
+        title.setTextColor_(NSColor.secondaryLabelColor())
+        container.addSubview_(title)
+        close = NSButton.buttonWithTitle_target_action_("×", self, "closePressed:")
+        close.setFrame_(NSMakeRect(width - 38, height - 44, 24, 24))
+        close.setBordered_(False)
+        container.addSubview_(close)
 
         self._name_field = NSTextField.alloc().initWithFrame_(
-            NSMakeRect(16, height - 56, width - 32, 24)
+            NSMakeRect(16, height - 78, width - 32, 24)
         )
-        self._name_field.setStringValue_(self._name)
+        self._name_field.setStringValue_((template or {}).get("name") or "")
         self._name_field.setPlaceholderString_("模板名称")
-        content.addSubview_(self._name_field)
+        container.addSubview_(self._name_field)
 
         scroll = NSScrollView.alloc().initWithFrame_(
-            NSMakeRect(16, 70, width - 32, height - 140)
+            NSMakeRect(16, 70, width - 32, height - 160)
         )
         scroll.setHasVerticalScroller_(True)
         scroll.setDrawsBackground_(False)
+        scroll_w = width - 32
         self._stack = NSStackView.alloc().initWithFrame_(
-            NSMakeRect(0, 0, width - 32, 10)
+            NSMakeRect(0, 0, scroll_w, 10)
         )
-        self._stack.setOrientation_(1)  # vertical
+        self._stack.setOrientation_(1)
         self._stack.setSpacing_(8)
-        self._stack.setAlignment_(1)  # leading
-        scroll.setDocumentView_(self._stack)
-        content.addSubview_(scroll)
+        self._stack.setAlignment_(1)
+        self._doc = _flipped_view_class().alloc().initWithFrame_(
+            NSMakeRect(0, 0, scroll_w, 10)
+        )
+        self._doc.addSubview_(self._stack)
+        scroll.setDocumentView_(self._doc)
+        container.addSubview_(scroll)
+        self._scroll_w = scroll_w
 
         add = NSButton.buttonWithTitle_target_action_("+ 添加字段", self, "addPressed:")
         add.setFrame_(NSMakeRect(16, 34, 110, 28))
-        content.addSubview_(add)
+        container.addSubview_(add)
         save = NSButton.buttonWithTitle_target_action_("保存", self, "savePressed:")
         save.setFrame_(NSMakeRect(width - 190, 34, 80, 28))
-        content.addSubview_(save)
+        container.addSubview_(save)
         cancel = NSButton.buttonWithTitle_target_action_("取消", self, "cancelPressed:")
         cancel.setFrame_(NSMakeRect(width - 100, 34, 80, 28))
-        content.addSubview_(cancel)
+        container.addSubview_(cancel)
         self._status = NSTextField.labelWithString_("")
         self._status.setFrame_(NSMakeRect(140, 38, width - 340, 20))
-        content.addSubview_(self._status)
+        container.addSubview_(self._status)
 
         for field in (template or {}).get("fields") or []:
             self._add_row(field)
         if not self._rows and template is None:
             self._add_row({"label": "账号", "type": "text"})
-        win.makeKeyAndOrderFront_(None)
-        win.makeFirstResponder_(self._name_field)
-        return win
+        return container
+
+    def focus(self):
+        if self.view is not None and self._name_field is not None:
+            self.view.window().makeFirstResponder_(self._name_field)
 
     def close(self):
-        if self.window is not None:
-            self.window.orderOut_(None)
-            self.window = None
+        if self.view is not None:
+            self.view.removeFromSuperview()
+            self.view = None
         if self.on_close:
             self.on_close()
 
     # ── 行 ────────────────────────────────────────────────────
 
     def _add_row(self, field=None):
-        from AppKit import (
-            NSButton,
-            NSMakeRect,
-            NSPopUpButton,
-            NSStackView,
-            NSTextField,
-        )
+        from AppKit import NSButton, NSMakeRect, NSPopUpButton, NSStackView, NSTextField
 
         field = schema.normalize_field(field or {"label": "", "type": "text"})
-        row = NSStackView.alloc().initWithFrame_(NSMakeRect(0, 0, 340, 28))
-        row.setOrientation_(0)  # horizontal
+        row = NSStackView.alloc().initWithFrame_(NSMakeRect(0, 0, self._scroll_w, 28))
+        row.setOrientation_(0)
         row.setSpacing_(6)
 
-        label = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 110, 24))
+        label = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 92, 24))
         label.setStringValue_(field.get("label") or "")
         label.setPlaceholderString_("字段名")
         row.addArrangedSubview_(label)
 
-        popup = NSPopUpButton.alloc().initWithFrame_pullsDown_(NSMakeRect(0, 0, 92, 24), False)
+        popup = NSPopUpButton.alloc().initWithFrame_pullsDown_(NSMakeRect(0, 0, 78, 24), False)
         popup.addItemsWithTitles_([t for t, _ in TYPE_LABELS])
         types = [t for _, t in TYPE_LABELS]
         popup.selectItemAtIndex_(types.index(field.get("type", "text")))
         row.addArrangedSubview_(popup)
 
-        opts = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 86, 24))
+        opts = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 72, 24))
         opts.setStringValue_(",".join(field.get("options") or []))
         opts.setPlaceholderString_("选项,逗号")
         row.addArrangedSubview_(opts)
@@ -161,8 +186,7 @@ class TemplateEditorPanel:
             {"row": row, "label": label, "type": popup, "options": opts,
              "up": up, "down": down, "delete": delete}
         )
-        for button in (up, down, delete):
-            button.setTag_(len(self._rows) - 1)
+        self._retag()
         self._resize_stack()
 
     def _index_of(self, sender):
@@ -171,11 +195,12 @@ class TemplateEditorPanel:
     def _retag(self):
         for i, row in enumerate(self._rows):
             for key in ("up", "down", "delete"):
-                if key in row:
-                    row[key].setTag_(i)
+                row[key].setTag_(i)
 
     def _resize_stack(self):
-        self._stack.setFrameSize_((340, max(1, len(self._rows)) * 36))
+        h = max(1, len(self._rows)) * 36
+        self._stack.setFrameSize_((self._scroll_w, h))
+        self._doc.setFrameSize_((self._scroll_w, h))
 
     def addPressed_(self, sender):
         self._add_row({"label": "", "type": "text"})
@@ -244,4 +269,7 @@ class TemplateEditorPanel:
         self.close()
 
     def cancelPressed_(self, sender):
+        self.close()
+
+    def closePressed_(self, sender):
         self.close()

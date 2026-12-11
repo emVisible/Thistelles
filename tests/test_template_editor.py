@@ -27,15 +27,14 @@ class EditorPanel(unittest.TestCase):
         cls.app = init_test_app()
 
     def test_rows_and_collect(self):
-        from thistelles.template_editor import TemplateEditorPanel
+        from thistelles.template_editor import TemplateEditorView
 
         got = {}
-        panel = TemplateEditorPanel(
+        panel = TemplateEditorView(
             lambda name, fields: got.update(name=name, fields=fields) or [],
-            None,
             lambda: None,
         )
-        panel.open(
+        panel.build(
             {
                 "name": "测试",
                 "fields": [
@@ -43,7 +42,8 @@ class EditorPanel(unittest.TestCase):
                     {"label": "环境", "type": "select", "options": ["dev", "prod"]},
                 ],
             },
-            (100, 100, 760, 600),
+            380,
+            600,
         )
         self.addCleanup(panel.close)
         self.assertEqual(len(panel._rows), 2)

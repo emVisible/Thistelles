@@ -873,8 +873,7 @@ class Palette(NSObject):
 
     def _shut_down(self, restore):
         if self._editor is not None:
-            self._editor.close()
-            self._editor = None
+            self._close_editor()
         was = self._open
         self._open = False
         self._snippet_edit = False
@@ -915,10 +914,9 @@ class Palette(NSObject):
         NSAnimationContext.endGrouping()
 
     def toggle_editor(self):
-        """⌘E：开/关模板侧面板。"""
+        """⌘E：在同一个窗口右侧展开/收起模板编辑视图。"""
         if self._editor is not None:
-            self._editor.close()
-            self._editor = None
+            self._close_editor()
             return
         from . import template_editor, templates as tpl
 
@@ -928,15 +926,37 @@ class Palette(NSObject):
         elif self._template_pick is not None and 0 <= self._template_pick < len(self._template_names):
             name = self._template_names[self._template_pick]
         data = tpl.get_template(name) if name else None
-        panel = template_editor.TemplateEditorPanel(
-            self._save_editor, None, self._editor_closed
-        )
+
         frame = self.window.frame()
-        panel.open(
-            data,
-            (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height),
+        height = frame.size.height
+        editor = template_editor.TemplateEditorView(
+            self._save_editor, self._editor_closed
         )
-        self._editor = panel
+        view = editor.build(data, template_editor.WIDTH, height)
+        view.setFrame_(((frame.size.width, 0), (template_editor.WIDTH, height)))
+        self.window.contentView().addSubview_(view)
+        self._editor = editor
+        self._editor_frame = frame
+
+        new_w = frame.size.width + template_editor.WIDTH
+        x = frame.origin.x
+        screen = NSScreen.mainScreen().visibleFrame()
+        if x + new_w > screen.origin.x + screen.size.width:
+            x = screen.origin.x + screen.size.width - new_w
+        self.window.setFrame_display_(
+            ((x, frame.origin.y), (new_w, height)), True
+        )
+        editor.focus()
+
+    def _close_editor(self):
+        if self._editor is None:
+            return
+        self._editor.view.removeFromSuperview()
+        self._editor = None
+        frame = getattr(self, "_editor_frame", None)
+        if frame is not None:
+            self.window.setFrame_display_(frame, True)
+        self._focus_slip()
 
     def _save_editor(self, name, fields):
         from . import templates as tpl
@@ -949,7 +969,12 @@ class Palette(NSObject):
         return []
 
     def _editor_closed(self):
-        self._editor = None
+        # TemplateEditorView.close 已经 removeFromSuperview；这里只复位窗口。
+        if self._editor is not None:
+            self._editor = None
+        frame = getattr(self, "_editor_frame", None)
+        if frame is not None:
+            self.window.setFrame_display_(frame, True)
         self._focus_slip()
 
     def _form_values(self, text):

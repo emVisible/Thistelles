@@ -140,8 +140,10 @@ class TemplateMode(unittest.TestCase):
 
     def test_editor_opens_and_saves_a_form(self):
         p = self._panel()
+        before = p.window.frame().size.width
         p.toggle_editor()
-        self.assertIsNotNone(p._editor, "⌘E 应该打开侧面板")
+        self.assertIsNotNone(p._editor, "⌘E 应该展开内嵌编辑视图")
+        self.assertGreater(p.window.frame().size.width, before, "窗口应向右展开")
         p._editor.close()
         p._editor = None
 
