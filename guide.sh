@@ -668,7 +668,7 @@ _stamp_pkg() {  # $1 = thistelles 包目录 → 核心模块内容指纹
 # 判断辅助功能授权状态。抽成函数是为了能真测——文本断言查不出 sqlite 分支。
 # 用法: _ax_state <cdhash> <tcc_db> <app_log> → unreadable/absent/stale/granted/True/False/unknown
 _ax_state() {
-    local cur_hash="$1" tcc_db="$2" log="$3"
+    local cur_hash="$1" tcc_db="$2" log="$3" cert_hash="${4:-}"
     local out err
     out="$(sqlite3 "$tcc_db" \
         "select hex(csreq) from access where service='kTCCServiceAccessibility' and client='com.thistelles.app'" 2>/tmp/tt_ax_err)"
@@ -679,8 +679,12 @@ _ax_state() {
     if [[ -z "$out" ]]; then
         echo "absent"; return
     fi
+    # 稳定签名后，TCC 的 csreq 里存的是证书 leaf 的 SHA-1，不再是 cdhash。
+    # 两种都认：老 ad-hoc 条目看 cdhash，新证书条目看 cert_hash。
     if ! printf '%s' "$out" | tr 'A-F' 'a-f' | grep -qi "${cur_hash:0:16}"; then
-        echo "stale"; return
+        if [[ -z "$cert_hash" ]] || ! printf '%s' "$out" | tr 'A-F' 'a-f' | grep -qi "${cert_hash:0:16}"; then
+            echo "stale"; return
+        fi
     fi
     # TCC 条目对得上。ax_trusted 只在失败分支写，不能用「最后一条」判断当前状态；
     # 以 hotkey 是否 ready 为准（ready 意味着 tap 真的建起来了）。
@@ -787,7 +791,11 @@ cmd_doctor() {
     if [[ -z "$ver" || ! -d "$APP_BUNDLE" ]]; then
         ax="skip"
     else
-        ax="$(_ax_state "$cur_hash" "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/.voice-input/app.log")"
+        local cert_hash=""
+        cert_hash="$(security find-identity -v -p codesigning \
+            "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null \
+            | awk -v id="${SIGN_ID}" 'index($0,id) {print $2; exit}' || true)"
+        ax="$(_ax_state "$cur_hash" "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/.voice-input/app.log" "$cert_hash")"
     fi
     case "$ax" in
         skip)      echo "⚠️  跳过授权检查 —— 未安装" ;;
@@ -796,7 +804,7 @@ cmd_doctor() {
         stale)     echo "❌ 辅助功能授权指向旧 cdhash（当前 ${cur_hash:0:12}）—— 开关是开的也不生效"; fail=1 ;;
         True)      echo "✅ 辅助功能已授权（TCC 与运行进程一致）" ;;
         False)     echo "❌ 辅助功能未生效：TCC 条目对得上，但应用进程内 AX=False"; fail=1 ;;
-        granted)   echo "✅ 辅助功能已授权（TCC 条目包含当前 cdhash）" ;;
+        granted)   echo "✅ 辅助功能已授权（TCC 条目对应当前签名）" ;;
         *)         echo "⚠️  授权状态未知（TCC 对得上，但应用还没写过 ax_trusted 日志）" ;;
     esac
 
