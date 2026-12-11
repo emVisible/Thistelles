@@ -1173,7 +1173,7 @@ class VoiceInputApp(rumps.App):
         from . import keychain
 
         for field in fields or []:
-            if field.get("kind") != "secret":
+            if field.get("type", field.get("kind")) != "secret":
                 continue
             ref = str(field.get("ref") or "login")
             if keychain.get(ref) is not None:
@@ -1185,7 +1185,7 @@ class VoiceInputApp(rumps.App):
     def reset_form_secret(self, fields) -> bool:
         """⌥↩：重新问一次密码并覆盖 Keychain。"""
         for field in fields or []:
-            if field.get("kind") != "secret":
+            if field.get("type", field.get("kind")) != "secret":
                 continue
             ref = str(field.get("ref") or "login")
             return self._ask_secret(str(field.get("label") or "密码"), ref)

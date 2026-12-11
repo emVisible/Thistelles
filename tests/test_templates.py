@@ -75,7 +75,7 @@ class FormBody(unittest.TestCase):
         fields = T.form_fields_from_body(
             "测试表单", "姓名：{姓名}\n密码：{{secret}}\n备注：{备注}"
         )
-        self.assertEqual([f["kind"] for f in fields], ["text", "secret", "text"])
+        self.assertEqual([f["type"] for f in fields], ["text", "secret", "text"])
         self.assertEqual(fields[1]["ref"], "form:测试表单:密码")
 
     def test_plain_body_stays_text(self):
@@ -87,7 +87,7 @@ class FormBody(unittest.TestCase):
         db = str(Path(tempfile.mkdtemp()) / "t.db")
         T.save_template("测试表单", "账号：{账号}\n密码：{{secret}}", db)
         got = T.get_template("测试表单", db)
-        self.assertEqual([f["kind"] for f in got["fields"]], ["text", "secret"])
+        self.assertEqual([f["type"] for f in got["fields"]], ["text", "secret"])
         self.assertEqual(got["fields"][1]["ref"], "form:测试表单:密码")
 
     def test_render_masks_secret(self):

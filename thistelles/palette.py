@@ -911,24 +911,10 @@ class Palette(NSObject):
         NSAnimationContext.endGrouping()
 
     def _form_values(self, text):
-        """把表单正文按字段标签拆成值；密码不取正文（正文里是点）。"""
-        values, secret = [], []
-        lines = text.splitlines()
-        for field in self._form or []:
-            label = str(field.get("label") or "")
-            value = ""
-            for line in lines:
-                for sep in ("：", ":"):
-                    prefix = label + sep
-                    if line.startswith(prefix):
-                        value = line[len(prefix):].strip()
-                        break
-                if value:
-                    break
-            is_secret = field.get("kind") == "secret"
-            values.append("" if is_secret else value)
-            secret.append(is_secret)
-        return values, secret
+        """把表单正文按字段标签拆成值；密码不取正文（正文里是圆点）。"""
+        from . import form_render
+
+        return form_render.parse(self._form or [], text)
 
     def send(self):
         text = self._plain().replace("\ufffc", "").strip()

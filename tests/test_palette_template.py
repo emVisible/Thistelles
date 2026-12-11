@@ -100,7 +100,7 @@ class TemplateMode(unittest.TestCase):
     def test_login_form_is_a_form_template(self):
         data = self.tpl.get_template(self.tpl.FORM_LOGIN_NAME)
         self.assertIsNotNone(data)
-        self.assertEqual([f["kind"] for f in data["fields"]], ["text", "secret"])
+        self.assertEqual([f["type"] for f in data["fields"]], ["text", "secret"])
         self.assertEqual(data["fields"][1]["store"], "keychain")
 
     def test_header_marks_forms(self):

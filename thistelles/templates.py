@@ -17,6 +17,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from . import paths
+from . import template_schema
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ FORM_LOGIN_FIELDS = [
     {
         "key": "password",
         "label": "密码",
-        "kind": "secret",
+        "type": "secret",
         "store": "keychain",
         "ref": f"form:{FORM_LOGIN_NAME}:密码",
     },
@@ -195,7 +196,7 @@ def form_fields_from_body(name: str, body: str) -> list[dict] | None:
                 if not label:
                     continue
                 secret = SECRET_TOKEN in line
-                field = {"key": label, "label": label, "kind": "secret" if secret else "text"}
+                field = {"key": label, "label": label, "type": "secret" if secret else "text"}
                 if secret:
                     field["store"] = "keychain"
                     field["ref"] = f"form:{name}:{label}"
@@ -286,12 +287,7 @@ def all_templates(db_path=None) -> list[dict]:
         ).fetchall()
         out = []
         for r in rows:
-            fields = None
-            if r[5]:
-                try:
-                    fields = json.loads(r[5])
-                except (json.JSONDecodeError, TypeError):
-                    logger.warning("templates: fields JSON 解析失败：%s", r[1])
+            fields = template_schema.load(r[5])
             out.append(
                 {
                     "id": r[0],
@@ -335,7 +331,7 @@ def save_template(name: str, body: str, db_path=None) -> bool:
             "INSERT INTO template (name, body, fields) VALUES (?, ?, ?) "
             "ON CONFLICT(name) DO UPDATE SET body = excluded.body, "
             "fields = excluded.fields",
-            (name, body, json.dumps(fields, ensure_ascii=False) if fields else None),
+            (name, body, template_schema.dump(fields)),
         )
         conn.commit()
         return True
