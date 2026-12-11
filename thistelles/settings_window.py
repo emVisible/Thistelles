@@ -547,6 +547,7 @@ class SettingsPanel(NSObject):
             )
         root.addSubview_(side)
         self._section_marks = {}
+        self._section_headers = {}
         self._section_buttons = {}
         for i, name in enumerate(("常规", "输出", "模型", "权限", "关于")):
             b = NSButton.buttonWithTitle_target_action_(name, self, "sectionPressed:")
@@ -603,6 +604,7 @@ class SettingsPanel(NSObject):
                 0.61, 0.56, 0.94, 1.0
             ))
             content.addSubview_(header)
+            self._section_headers[name] = header
             self._section_marks[name] = state["y"] + 24
             state["y"] -= 8
 
@@ -825,6 +827,7 @@ class SettingsPanel(NSObject):
         ver.setFont_(NSFont.systemFontOfSize_(10))
         content.addSubview_(ver)
 
+        self._split_sections(content)
         # NSScrollView 默认停在文档底部；设置打开时应该看到第一项。
         doc_h = content.frame().size.height
         view_h = scroll.contentView().frame().size.height
@@ -840,21 +843,61 @@ class SettingsPanel(NSObject):
         if self.window is not None:
             self.window.close()
 
-    def sectionPressed_(self, sender):
-        name = str(sender.representedObject() or "")
-        y = self._section_marks.get(name)
-        if y is None or getattr(self, "_content_scroll", None) is None:
+    def _split_sections(self, content):
+        """把一整列控件按分区标题切成独立视图；右栏只显示一个分区。"""
+        headers = sorted(
+            self._section_headers.items(), key=lambda kv: kv[1].frame().origin.y, reverse=True
+        )
+        self._section_views = {}
+        all_subviews = list(content.subviews())
+        for i, (name, header) in enumerate(headers):
+            top = float(header.frame().origin.y) + 26
+            bottom = (
+                float(headers[i + 1][1].frame().origin.y)
+                if i + 1 < len(headers)
+                else 0.0
+            )
+            height = max(1.0, top - bottom)
+            view = __import__("AppKit").NSView.alloc().initWithFrame_(
+                ((0, 0), (content.frame().size.width, height))
+            )
+            view.setWantsLayer_(True)
+            view.setHidden_(i != 0)
+            for sv in all_subviews:
+                y = float(sv.frame().origin.y)
+                if bottom <= y <= top and sv.superview() is content:
+                    sv.removeFromSuperview()
+                    f = sv.frame()
+                    f.origin.y = y - bottom
+                    sv.setFrame_(f)
+                    view.addSubview_(sv)
+            content.addSubview_(view)
+            self._section_views[name] = view
+        self._show_section("常规")
+
+    def _show_section(self, name):
+        views = getattr(self, "_section_views", {})
+        if name not in views:
             return
-        scroll = self._content_scroll
-        doc_h = scroll.documentView().frame().size.height
-        view_h = scroll.contentView().frame().size.height
-        point = (0.0, max(0.0, min(doc_h - view_h, y - view_h + 80)))
-        scroll.contentView().scrollToPoint_(point)
-        scroll.reflectScrolledClipView_(scroll.contentView())
-        for key, btn in self._section_buttons.items():
+        for key, view in views.items():
+            view.setHidden_(key != name)
+        target = views[name]
+        height = float(target.frame().size.height)
+        doc = target.superview()
+        if doc is not None:
+            doc.setFrameSize_((doc.frame().size.width, height))
+        scroll = getattr(self, "_content_scroll", None)
+        if scroll is not None:
+            view_h = float(scroll.contentView().frame().size.height)
+            scroll.contentView().scrollToPoint_((0, max(0.0, height - view_h)))
+            scroll.reflectScrolledClipView_(scroll.contentView())
+        for key, btn in getattr(self, "_section_buttons", {}).items():
             btn.setContentTintColor_(
                 NSColor.colorWithCalibratedWhite_alpha_(0.92 if key == name else 0.55, 1.0)
             )
+
+    def sectionPressed_(self, sender):
+        self._show_section(str(sender.representedObject() or ""))
 
     def popupChanged_(self, sender):
         for key, btn in self.popups.items():
