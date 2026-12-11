@@ -29,6 +29,7 @@ from AppKit import (
     NSMakeRect,
     NSPopUpButton,
     NSRadioButton,
+    NSScrollView,
     NSRunningApplication,
     NSSwitchButton,
     NSTextAlignmentCenter,
@@ -137,30 +138,107 @@ APP_BUNDLE = "/Applications/Thistelles.app"
 # ── 模块层构建助手（不进入 ObjC 类字典）─────────────────────────
 
 
+class _DarkCheck(NSButton):
+    """自绘复选框：14px 圆角方块 + 勾。"""
+
+    def drawRect_(self, rect):
+        from AppKit import NSBezierPath, NSColor, NSFont, NSInsetRect
+
+        on = int(self.state()) == 1
+        box = NSMakeRect(1, (self.bounds().size.height - 14) / 2, 14, 14)
+        path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(box, 4, 4)
+        if on:
+            NSColor.colorWithCalibratedRed_green_blue_alpha_(0.61, 0.56, 0.94, 1).set()
+            path.fill()
+        else:
+            NSColor.colorWithCalibratedWhite_alpha_(1, 0.10).set()
+            path.fill()
+        if on:
+            NSColor.whiteColor().set()
+            check = NSBezierPath.bezierPath()
+            check.moveToPoint_((4, 8))
+            check.lineToPoint_((7, 4))
+            check.lineToPoint_((14, 12))
+            check.setLineWidth_(1.6)
+            check.stroke()
+        title = str(self.title() or "")
+        if title:
+            NSColor.colorWithCalibratedWhite_alpha_(0.88, 1).set()
+            title.drawAtPoint_withAttributes_(
+                (20, 2), {"NSFont": NSFont.systemFontOfSize_(12)}
+            )
+
+    def mouseDown_(self, event):
+        self.setState_(0 if int(self.state()) else 1)
+        from AppKit import NSApplication
+        NSApplication.sharedApplication().sendAction_to_from_(
+            self.action(), self.target(), self
+        )
+
+
+class _DarkRadio(NSButton):
+    """自绘单选：14px 圆环 + 实心点；同 superview 内互斥。"""
+
+    def drawRect_(self, rect):
+        from AppKit import NSBezierPath, NSColor, NSFont, NSInsetRect
+
+        on = int(self.state()) == 1
+        box = NSMakeRect(1, (self.bounds().size.height - 14) / 2, 14, 14)
+        ring = NSBezierPath.bezierPathWithOvalInRect_(box)
+        ring.setLineWidth_(1.2)
+        (NSColor.colorWithCalibratedRed_green_blue_alpha_(0.61, 0.56, 0.94, 1)
+         if on else NSColor.colorWithCalibratedWhite_alpha_(1, 0.28)).set()
+        ring.stroke()
+        if on:
+            dot = NSBezierPath.bezierPathWithOvalInRect_(NSInsetRect(box, 4, 4))
+            NSColor.colorWithCalibratedRed_green_blue_alpha_(0.61, 0.56, 0.94, 1).set()
+            dot.fill()
+        title = str(self.title() or "")
+        if title:
+            NSColor.colorWithCalibratedWhite_alpha_(0.88, 1).set()
+            title.drawAtPoint_withAttributes_(
+                (20, 2), {"NSFont": NSFont.systemFontOfSize_(12)}
+            )
+
+    def mouseDown_(self, event):
+        for view in self.superview().subviews():
+            if isinstance(view, _DarkRadio):
+                view.setState_(0)
+        self.setState_(1)
+        from AppKit import NSApplication
+        NSApplication.sharedApplication().sendAction_to_from_(
+            self.action(), self.target(), self
+        )
+
+
 def _label(text):
     tf = NSTextField.labelWithString_(text)
     f = tf.frame()
     tf.setFrame_(((24, 0), (112, f.size.height)))
+    tf.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.52, 1.0))
+    tf.setFont_(NSFont.systemFontOfSize_(11))
     return tf
 
 
 def _new_button(title, x, y, w=104, h=26):
     b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, h))
+    b.setBordered_(False)
+    b.setFont_(NSFont.systemFontOfSize_(12))
+    b.setContentTintColor_(NSColor.colorWithCalibratedWhite_alpha_(0.72, 1.0))
     b.setTitle_(title)
-    b.setBezelStyle_(1)  # rounded
     return b
 
 
 def _new_radio(title, x, y, w):
-    b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
-    b.setButtonType_(NSRadioButton)
+    b = _DarkRadio.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
+    b.setBordered_(False)
     b.setTitle_(title)
     return b
 
 
 def _new_checkbox(title, x, y, w):
-    b = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
-    b.setButtonType_(NSSwitchButton)
+    b = _DarkCheck.alloc().initWithFrame_(NSMakeRect(x, y, w, 24))
+    b.setBordered_(False)
     b.setTitle_(title)
     return b
 
@@ -200,6 +278,15 @@ def _new_popup(panel, key, x, y, w=310):
     p = NSPopUpButton.alloc().initWithFrame_pullsDown_(
         NSMakeRect(x, y, w, 26), False
     )
+    p.setBordered_(False)
+    p.setWantsLayer_(True)
+    if p.layer() is not None:
+        p.layer().setBackgroundColor_(
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.06).CGColor()
+        )
+        p.layer().setCornerRadius_(7)
+    p.setFont_(NSFont.systemFontOfSize_(12))
+    p.setContentTintColor_(NSColor.colorWithCalibratedWhite_alpha_(0.88, 1.0))
     panel.popups[key] = p
 
     if key == "__mic__":
@@ -382,22 +469,91 @@ class SettingsPanel(NSObject):
     # ── 布局构建 ─────────────────────────────────────────────────
 
     def _build_window(self):
-        w, h = WINDOW_SIZE
+        w, h = 760, 640
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             ((120, 120), (w, h)),
-            NSWindowStyleMaskTitled
-            | NSWindowStyleMaskClosable
-            | NSWindowStyleMaskMiniaturizable,
+            0,  # borderless：标题栏与关闭按钮由我们自己画
             NSBackingStoreBuffered,
             False,
         )
         win.setTitle_("Thistelles 设置")
-        win.setBackgroundColor_(NSColor.windowBackgroundColor())
+        win.setOpaque_(False)
+        win.setBackgroundColor_(NSColor.clearColor())
+        win.setMovableByWindowBackground_(True)
+        win.setReleasedWhenClosed_(False)
+        win.setLevel_(NSFloatingWindowLevel)
 
-        content = NSView.alloc().initWithFrame_(((0, 0), (w, h)))
-        win.setContentView_(content)
+        root = NSView.alloc().initWithFrame_(((0, 0), (w, h)))
+        root.setWantsLayer_(True)
+        layer = root.layer()
+        if layer is not None:
+            layer.setBackgroundColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.043, 0.047, 0.054, 0.96
+                ).CGColor()
+            )
+            layer.setCornerRadius_(14)
+            layer.setMasksToBounds_(True)
+            layer.setBorderWidth_(1)
+            layer.setBorderColor_(
+                NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.08).CGColor()
+            )
+        win.setContentView_(root)
 
-        state = {"y": h - 56}
+        title = NSTextField.labelWithString_("设置")
+        title.setFrame_(NSMakeRect(20, h - 38, 120, 20))
+        title.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(0.92, 1.0))
+        title.setFont_(NSFont.systemFontOfSize_(13))
+        root.addSubview_(title)
+        close = NSButton.buttonWithTitle_target_action_("×", self, "closePressed:")
+        close.setFrame_(NSMakeRect(w - 40, h - 40, 24, 24))
+        close.setBordered_(False)
+        close.setContentTintColor_(NSColor.colorWithCalibratedWhite_alpha_(0.52, 1.0))
+        close.setFont_(NSFont.systemFontOfSize_(16))
+        root.addSubview_(close)
+
+        # 左栏：分区。点击滚动到对应标题，不改变控件的绑定逻辑。
+        side = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 170, h - 48))
+        side.setWantsLayer_(True)
+        if side.layer() is not None:
+            side.layer().setBackgroundColor_(
+                NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.025).CGColor()
+            )
+        root.addSubview_(side)
+        self._section_marks = {}
+        self._section_buttons = {}
+        for i, name in enumerate(("常规", "输出", "模型", "权限", "关于")):
+            b = NSButton.buttonWithTitle_target_action_(name, self, "sectionPressed:")
+            b.setFrame_(NSMakeRect(16, h - 100 - i * 40, 140, 30))
+            b.setBordered_(False)
+            b.setAlignment_(0)
+            b.setFont_(NSFont.systemFontOfSize_(13))
+            b.setContentTintColor_(
+                NSColor.colorWithCalibratedWhite_alpha_(0.55 if i else 0.92, 1.0)
+            )
+            b.setRepresentedObject_(name)
+            side.addSubview_(b)
+            self._section_buttons[name] = b
+
+        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(180, 36, 560, h - 84))
+        scroll.setHasVerticalScroller_(True)
+        scroll.setDrawsBackground_(False)
+        scroll.setBackgroundColor_(NSColor.clearColor())
+        scroll.contentView().setDrawsBackground_(False)
+        content = NSView.alloc().initWithFrame_(((0, 0), (560, 760)))
+        content.setAppearance_(
+            __import__("AppKit").NSAppearance.appearanceNamed_(
+                __import__("AppKit").NSAppearanceNameDarkAqua
+            )
+        )
+        scroll.setDocumentView_(content)
+        root.addSubview_(scroll)
+        self._content_scroll = scroll
+
+        state = {"y": 720}
+
+        def mark(name):
+            self._section_marks[name] = state["y"] + 26
 
         def add_label_row(text):
             lb = _label(text)
@@ -410,6 +566,7 @@ class SettingsPanel(NSObject):
         def gap(step=14):
             state["y"] -= step
 
+        mark("常规")
         # ── 录音快捷键 ──
         add_label_row("录音快捷键")
         self.hotkeyField = NSTextField.textFieldWithString_(
@@ -484,12 +641,14 @@ class SettingsPanel(NSObject):
         content.addSubview_(self.mapResetBtn)
         advance()
 
+        mark("输出")
         # ── 输出与语言 ──
         _add_popup_row(self, content, state, "output_mode")
         _add_popup_row(self, content, state, "language")
         _add_popup_row(self, content, state, "ui_language")
         gap()
 
+        mark("模型")
         # ── 精度模式（radio pair）──
         add_label_row("精度模式")
         cur = str(self.app.config_get("mode", "base"))
@@ -563,6 +722,7 @@ class SettingsPanel(NSObject):
         content.addSubview_(self.loginToggleBtn)
         advance()
 
+        mark("权限")
         # ── 权限：两行，各自独立 ──
         # 辅助功能 = 全局快捷键与模拟粘贴；屏幕录制 = Map 抓截图。
         # 两者是**不同的系统权限**，缺任何一个都只影响对应功能，不能混成一句。
@@ -600,6 +760,7 @@ class SettingsPanel(NSObject):
             self.screenBtn.setAction_("openScreenRecording:")
             content.addSubview_(self.screenBtn)
 
+        mark("关于")
         # ── 底部链接行 ──
         # 四个按钮从 x=20 起、每个占 112，共 448；窗口 480 宽，右边只剩 32，
         # 放不下版本号。所以版本号单独一行，不与按钮同排——同排会互相压住
@@ -624,9 +785,34 @@ class SettingsPanel(NSObject):
         ver.setFont_(NSFont.systemFontOfSize_(10))
         content.addSubview_(ver)
 
+        # NSScrollView 默认停在文档底部；设置打开时应该看到第一项。
+        doc_h = content.frame().size.height
+        view_h = scroll.contentView().frame().size.height
+        scroll.contentView().scrollToPoint_((0, max(0, doc_h - view_h)))
+        scroll.reflectScrolledClipView_(scroll.contentView())
         return win
 
     # ── 事件路由 ─────────────────────────────────────────────────
+
+    def closePressed_(self, sender):
+        if self.window is not None:
+            self.window.performClose_(None)
+
+    def sectionPressed_(self, sender):
+        name = str(sender.representedObject() or "")
+        y = self._section_marks.get(name)
+        if y is None or getattr(self, "_content_scroll", None) is None:
+            return
+        scroll = self._content_scroll
+        doc_h = scroll.documentView().frame().size.height
+        view_h = scroll.contentView().frame().size.height
+        point = (0.0, max(0.0, min(doc_h - view_h, y - view_h + 80)))
+        scroll.contentView().scrollToPoint_(point)
+        scroll.reflectScrolledClipView_(scroll.contentView())
+        for key, btn in self._section_buttons.items():
+            btn.setContentTintColor_(
+                NSColor.colorWithCalibratedWhite_alpha_(0.92 if key == name else 0.55, 1.0)
+            )
 
     def popupChanged_(self, sender):
         for key, btn in self.popups.items():
