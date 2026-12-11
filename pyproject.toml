@@ -23,6 +23,8 @@ dependencies = [
     # 表现是设置面板显示「屏幕录制未授权」，而系统 TCC 里明明是允许的。
     "pyobjc-framework-ScreenCaptureKit>=10.0",
     "pyobjc-framework-Vision>=10.0",
+    # 表单密码只进 Keychain。不声明的话，应用运行环境里没有 Security 模块。
+    "pyobjc-framework-Security>=10.0",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

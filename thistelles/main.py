@@ -1166,6 +1166,84 @@ class VoiceInputApp(rumps.App):
             logger.debug("front app pid unavailable", exc_info=True)
             return 0
 
+    # ── 表单 ─────────────────────────────────────────────────────────
+
+    def prepare_form(self, fields) -> bool:
+        """进入投递前确认每个密码都在钥匙串里；缺的当场问一次。"""
+        from . import keychain
+
+        for field in fields or []:
+            if field.get("kind") != "secret":
+                continue
+            ref = str(field.get("ref") or "login")
+            if keychain.get(ref) is not None:
+                continue
+            if not self._ask_secret(str(field.get("label") or "密码"), ref):
+                return False
+        return True
+
+    def _ask_secret(self, label: str, ref: str) -> bool:
+        from AppKit import NSAlert, NSMakeRect, NSSecureTextField
+
+        from . import keychain
+
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_("表单密码")
+        alert.setInformativeText_(
+            f"输入「{label}」的密码。只存入系统钥匙串，不写 SQLite、不写日志。"
+        )
+        alert.addButtonWithTitle_("保存")
+        alert.addButtonWithTitle_("取消")
+        field = NSSecureTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 280, 24))
+        alert.setAccessoryView_(field)
+        if int(alert.runModal()) != 1000:  # NSAlertFirstButtonReturn
+            return False
+        value = str(field.stringValue() or "")
+        if not value:
+            return False
+        return keychain.set(ref, value)
+
+    def commit_form(self, fields, values, secret, target, pid=0) -> None:
+        """按字段顺序投递。文本走剪贴板，密码走合成键入。"""
+        from . import keychain
+
+        final: list[str] = []
+        for field, value, is_secret in zip(fields or [], values or [], secret or []):
+            if is_secret:
+                ref = str(field.get("ref") or "login")
+                stored = keychain.get(ref)
+                if stored is None:
+                    notify(self._tr("notify_title"), "表单密码未设置", "")
+                    return
+                final.append(stored)
+            else:
+                final.append(str(value or ""))
+        if not final:
+            return
+
+        target_pid = int(pid or self._front_app_pid() or 0)
+        delay = max(int(self._config.get("paste_delay_ms", 120) or 0), 80)
+
+        def still_there() -> bool:
+            # 用户切走了就停，别把后面的值打进别的窗口。
+            return target_pid <= 0 or self._front_app_pid() == target_pid
+
+        flags = list(secret or [])
+        flags += [False] * (len(final) - len(flags))
+        ok, why = ins.fill_fields(
+            final,
+            secret=flags,
+            pid=target_pid,
+            delay_ms=delay,
+            should_continue=still_there,
+        )
+        if ok:
+            return
+        if why == "stopped":
+            notify(self._tr("notify_title"), "表单已停止：前台应用变了", "")
+        else:
+            self._queue.put(("notify_insert_failed", None))
+
     def _note_history(self, text):
         """把一次送出记进历史。空文本不记——带图的送出常常没有文字。"""
         if not text:

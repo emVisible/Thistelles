@@ -670,7 +670,9 @@ class Palette(NSObject):
         # 而「右键复制」与「60 秒自动消失」都要按对象找它现在的位置。
         self._images = []
         self._template_names = []    # 菜单里列出的模板名
+        self._template_forms = {}    # name -> fields（None 表示文本模板）
         self._template_pick = None   # 菜单高亮的序号
+        self._form = None            # 当前进入的表单 fields；None = 文本模板
         self._editing_token = None
         self._return_held = False
         # 能力注册表：这里登记面板「能做什么」。新增能力只改这一处，
@@ -908,6 +910,26 @@ class Palette(NSObject):
         win.animator().setFrame_display_(end, False)
         NSAnimationContext.endGrouping()
 
+    def _form_values(self, text):
+        """把表单正文按字段标签拆成值；密码不取正文（正文里是点）。"""
+        values, secret = [], []
+        lines = text.splitlines()
+        for field in self._form or []:
+            label = str(field.get("label") or "")
+            value = ""
+            for line in lines:
+                for sep in ("：", ":"):
+                    prefix = label + sep
+                    if line.startswith(prefix):
+                        value = line[len(prefix):].strip()
+                        break
+                if value:
+                    break
+            is_secret = field.get("kind") == "secret"
+            values.append("" if is_secret else value)
+            secret.append(is_secret)
+        return values, secret
+
     def send(self):
         text = self._plain().replace("\ufffc", "").strip()
         has_images = self.attachment_count() > 0
@@ -915,6 +937,22 @@ class Palette(NSObject):
         if not text and not has_images:
             return
         target = self._target
+        form = self._form
+        if form is not None:
+            if not self.app.prepare_form(form):
+                return
+            values, secret = self._form_values(text)
+            self._pick = None
+            self._cancel_return_hold()
+            self._shut_down(True)
+            self._reset_board()
+            try:
+                self.app.commit_form(
+                    form, values, secret, target, self._target_pid
+                )
+            except Exception:
+                logger.exception("palette: form commit failed")
+            return
         rtfd = self._export_rtfd() if has_images else None
         pngs = self._image_pngs() if has_images else None
         self._pick = None
@@ -1560,6 +1598,7 @@ class Palette(NSObject):
             self._mute = False
 
         self._template = data
+        self._form = data.get("fields")
         self._slots = slots
         self._slot_index = 0
         self._pick = None
@@ -1583,6 +1622,7 @@ class Palette(NSObject):
         清空要连骨架标记一起去掉，否则残留属性会让新输入的字也删不掉。
         """
         self._template = None
+        self._form = None
         self._slots = []
         self._slot_index = 0
         self._slot_values = {}
@@ -1876,7 +1916,9 @@ class Palette(NSObject):
         # 首次运行时写入内置模板。放在这里而不是启动时，
         # 是因为只有真的要用模板才需要它——启动路径不加活儿。
         tpl.seed_builtin()
-        self._template_names = [t["name"] for t in tpl.all_templates()]
+        rows = tpl.all_templates()
+        self._template_names = [t["name"] for t in rows]
+        self._template_forms = {t["name"]: t.get("fields") for t in rows}
 
     def _board_is_blank(self) -> bool:
         """面板是空的——只有「空」的时候左右键才有资格切模板。
@@ -2570,7 +2612,8 @@ class Palette(NSObject):
         if self._template_names and self._board_is_blank():
             parts = []
             for i, name in enumerate(self._template_names):
-                parts.append(f"[{name}]" if i == self._template_pick else name)
+                label = f"[表单] {name}" if self._template_forms.get(name) else name
+                parts.append(f"[{label}]" if i == self._template_pick else label)
             text = "草稿  ·  " + "  ".join(parts)
             self._header_span(True)
             # 条目多时先缩一档字号，仍比裁掉最后几个好读。

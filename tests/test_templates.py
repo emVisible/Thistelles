@@ -79,7 +79,8 @@ class Storage(unittest.TestCase):
         T.seed_builtin(self.db)
         names = [t["name"] for t in T.all_templates(self.db)]
         self.assertIn("会议纪要", names)
-        self.assertEqual(len(names), len(T.BUILTIN))
+        self.assertEqual(len(names), len(T.BUILTIN) + 1)  # + 登录表单
+        self.assertIn(T.FORM_LOGIN_NAME, names)
 
     def test_seed_does_not_overwrite_existing(self):
         T.seed_builtin(self.db)

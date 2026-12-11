@@ -92,7 +92,49 @@ class TemplateMode(unittest.TestCase):
 
     def test_names_loaded_on_show(self):
         p = self._panel()
-        self.assertEqual(p._template_names, ["会议纪要", "代码审查", "缺陷报告"])
+        self.assertEqual(
+            p._template_names,
+            ["会议纪要", "代码审查", "缺陷报告", "登录 · 账号密码"],
+        )
+
+    def test_login_form_is_a_form_template(self):
+        data = self.tpl.get_template(self.tpl.FORM_LOGIN_NAME)
+        self.assertIsNotNone(data)
+        self.assertEqual([f["kind"] for f in data["fields"]], ["text", "secret"])
+        self.assertEqual(data["fields"][1]["store"], "keychain")
+
+    def test_header_marks_forms(self):
+        p = self._panel()
+        p._refresh_rows()
+        p._refresh_header()
+        self.assertIn("[表单] 登录 · 账号密码", p.modeLabel.stringValue())
+
+    def test_send_form_uses_fields_not_one_block(self):
+        from thistelles.palette import Palette
+
+        seen = []
+
+        class Host(_Host):
+            def prepare_form(self, fields):
+                return True
+
+            def commit_form(self, fields, values, secret, target, pid):
+                seen.append((values, secret))
+
+        p = Palette.alloc().initWithApp_(Host())
+        p.show()
+        self.addCleanup(lambda: p.close() if p.is_open() else None)
+        self.assertTrue(p.enter_template(self.tpl.FORM_LOGIN_NAME))
+        p.slip.setString_("账号：qa@example.com\n密码：••••••")
+        p.send()
+        self.assertEqual(seen, [(["qa@example.com", ""], [False, True])])
+
+    def test_form_values_keep_secret_blank(self):
+        p = self._panel()
+        p._form = self.tpl.get_template(self.tpl.FORM_LOGIN_NAME)["fields"]
+        values, secret = p._form_values("账号：qa@example.com\n密码：••••••")
+        self.assertEqual(values, ["qa@example.com", ""])
+        self.assertEqual(secret, [False, True])
 
     def test_cycle_moves_highlight(self):
         p = self._panel()

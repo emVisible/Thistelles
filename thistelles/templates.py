@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -152,6 +153,22 @@ BUILTIN = [
 ]
 
 
+# 内置表单：账号 + 密码。body 里密码行是骨架，不可编辑；
+# 真正的密码在 Keychain，投递时才取。账号是普通插值位，每次可改。
+FORM_LOGIN_NAME = "登录 · 账号密码"
+FORM_LOGIN_BODY = "账号：{账号}\n密码：••••••"
+FORM_LOGIN_FIELDS = [
+    {"key": "username", "label": "账号", "kind": "text"},
+    {
+        "key": "password",
+        "label": "密码",
+        "kind": "secret",
+        "store": "keychain",
+        "ref": "login",
+    },
+]
+
+
 def _db_path(db_path=None) -> str:
     # 与片段共用同一个 sqlite 文件，少一个要备份的东西。
     return paths.snippets_db() if db_path is None else db_path
@@ -171,6 +188,11 @@ def _connect(db_path=None) -> sqlite3.Connection:
         "builtin INTEGER NOT NULL DEFAULT 0, "
         "sort INTEGER NOT NULL DEFAULT 0)"
     )
+    # v2：表单模板。NULL = 文本模板，老库原地升级，不重建表。
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(template)").fetchall()}
+    if "fields" not in cols:
+        conn.execute("ALTER TABLE template ADD COLUMN fields TEXT")
+        conn.commit()
     return conn
 
 
@@ -188,6 +210,15 @@ def seed_builtin(db_path=None) -> None:
                 "ON CONFLICT(name) DO NOTHING",
                 (name, body, order),
             )
+        conn.execute(
+            "INSERT INTO template (name, body, builtin, sort, fields) "
+            "VALUES (?, ?, 1, 10, ?) ON CONFLICT(name) DO NOTHING",
+            (
+                FORM_LOGIN_NAME,
+                FORM_LOGIN_BODY,
+                json.dumps(FORM_LOGIN_FIELDS, ensure_ascii=False),
+            ),
+        )
         conn.commit()
     except Exception:
         logger.exception("templates: seed failed")
@@ -204,12 +235,28 @@ def all_templates(db_path=None) -> list[dict]:
         return []
     try:
         rows = conn.execute(
-            "SELECT id, name, body, builtin, sort FROM template ORDER BY sort, name"
+            "SELECT id, name, body, builtin, sort, fields FROM template "
+            "ORDER BY sort, name"
         ).fetchall()
-        return [
-            {"id": r[0], "name": r[1], "body": r[2], "builtin": bool(r[3]), "sort": r[4]}
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            fields = None
+            if r[5]:
+                try:
+                    fields = json.loads(r[5])
+                except (json.JSONDecodeError, TypeError):
+                    logger.warning("templates: fields JSON 解析失败：%s", r[1])
+            out.append(
+                {
+                    "id": r[0],
+                    "name": r[1],
+                    "body": r[2],
+                    "builtin": bool(r[3]),
+                    "sort": r[4],
+                    "fields": fields,
+                }
+            )
+        return out
     except Exception:
         logger.exception("templates: read failed")
         return []

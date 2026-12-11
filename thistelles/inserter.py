@@ -32,6 +32,7 @@ def _bump_generation() -> int:
 try:
     from Quartz import (
         CGEventCreateKeyboardEvent,
+        CGEventKeyboardSetUnicodeString,
         CGEventPost,
         CGEventSetFlags,
         kCGEventFlagMaskCommand,
@@ -279,3 +280,94 @@ def deliver(text: str, mode: str, delay_ms: int, pid: int = 0) -> tuple[bool, st
 
     # 上一份是空的：没有可写回的，新文本还留在剪贴板上，仍算送达。
     return False, "clipboard"
+
+
+# ── 多字段投递（表单） ───────────────────────────────────────────────
+
+_VK_TAB = 48
+_VK_RETURN = 36
+
+
+def _post_key(keycode: int, pid: int = 0) -> bool:
+    """发一个不带修饰键的按键。pid>0 时定向给那个进程。"""
+    if not _QUARTZ_OK:
+        return False
+    try:
+        down = CGEventCreateKeyboardEvent(None, keycode, True)
+        up = CGEventCreateKeyboardEvent(None, keycode, False)
+        if pid > 0 and CGEventPostToPid is not None:
+            CGEventPostToPid(pid, down)
+            time.sleep(0.01)
+            CGEventPostToPid(pid, up)
+        else:
+            CGEventPost(kCGHIDEventTap, down)
+            time.sleep(0.01)
+            CGEventPost(kCGHIDEventTap, up)
+        return True
+    except Exception:
+        logger.exception("keys: post failed (pid=%s, key=%s)", pid, keycode)
+        return False
+
+
+def type_text(text: str, pid: int = 0) -> bool:
+    """把文本作为 Unicode 键盘事件打进去，不走剪贴板。
+
+    密码走这条路：剪贴板可能被历史管理器、远程桌面、其他应用看到。
+    代价是慢，并且目标字段必须接受合成键盘事件。
+    """
+    if not _QUARTZ_OK or not text:
+        return False
+    try:
+        for ch in text:
+            down = CGEventCreateKeyboardEvent(None, 0, True)
+            CGEventKeyboardSetUnicodeString(down, len(ch), ch)
+            up = CGEventCreateKeyboardEvent(None, 0, False)
+            CGEventKeyboardSetUnicodeString(up, len(ch), ch)
+            if pid > 0 and CGEventPostToPid is not None:
+                CGEventPostToPid(pid, down)
+                CGEventPostToPid(pid, up)
+            else:
+                CGEventPost(kCGHIDEventTap, down)
+                CGEventPost(kCGHIDEventTap, up)
+            time.sleep(0.005)
+        return True
+    except Exception:
+        logger.exception("type: failed (pid=%s)", pid)
+        return False
+
+
+def fill_fields(
+    values: list[str],
+    *,
+    secret: list[bool] | None = None,
+    pid: int = 0,
+    delay_ms: int = 60,
+    submit: bool = False,
+    should_continue=None,
+) -> tuple[bool, str]:
+    """按顺序把值投进目标应用的连续字段。
+
+    文本走剪贴板 + Cmd+V；密码走合成键入。每段之间按 Tab。
+    `should_continue` 每段前调用一次，返回 False 就停（前台变了）。
+    返回 (是否全部完成, 地址：ok / stopped / failed:<i>)。
+    """
+    secret = list(secret or [False] * len(values))
+    original = get_clipboard() if any(not s for s in secret) else None
+    try:
+        for i, value in enumerate(values):
+            if should_continue is not None and not should_continue():
+                return False, "stopped"
+            ok = type_text(value, pid) if secret[i] else (
+                set_clipboard(value) and paste_at_cursor(pid)
+            )
+            if not ok:
+                return False, f"failed:{i}"
+            time.sleep(max(0, delay_ms) / 1000.0)
+            if i < len(values) - 1 and not _post_key(_VK_TAB, pid):
+                return False, f"failed:{i}"
+        if submit:
+            _post_key(_VK_RETURN, pid)
+        return True, "ok"
+    finally:
+        if original is not None:
+            set_clipboard(original)

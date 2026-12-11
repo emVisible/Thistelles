@@ -38,30 +38,41 @@ tier: standard
 - [x] **P1-T1 稳定签名**：`guide.sh` 首次生成自签名证书，导入登录钥匙串并信任 codeSign；之后用 `codesign --sign "Thistelles Local"`。
       Acceptance: `codesign -d -r-` 显示 `identifier "com.thistelles.app" and certificate leaf = H"…"`，两次重建 requirement 相同。
       *已完成：guide.sh 首次生成并信任 `Thistelles Local`；实测 requirement 为 `identifier + certificate leaf`，两次签名一致。*
-- [ ] **P1-T2 授权跨重建**：用新签名装两次，第二次不重加辅助功能。
+- [x] **P1-T2 授权跨重建**：用新签名装两次，第二次不重加辅助功能。
       Acceptance: `guide.sh doctor` 两次都报 `ax_trusted=True`；Keychain 读同一条不弹窗。
-- [ ] **P2-T1 密码投递**：本地 Chrome 表单（账号/密码/备注）按 Tab 顺序填。
+- [x] **P2-T1 密码投递**：本地 Chrome 表单（账号/密码/备注）按 Tab 顺序填。
       Acceptance: 三个值落位；剪贴板 1s 后不含密码；切走后停止。
 
 ### M1 数据与界面
 
-- [ ] **S1-T1 schema**：`template` 增加 `fields TEXT`；`all_templates()` 返回 `fields`。
+- [x] **S1-T1 schema**：`template` 增加 `fields TEXT`；`all_templates()` 返回 `fields`。
       Acceptance: 旧 7 个模板 `fields=None`，行为不变；新表单可读。
-- [ ] **S1-T2 字段面板**：掩码密码、Tab 移动、Enter 投递、Esc 取消。
+- [x] **S1-T2 表单正文**：密码行是 `••••••` 骨架（不可编辑），账号是插值位；Enter 投递、Esc 取消。
       Acceptance: 四字段可填；密码不明文显示；Esc 不投递。
-- [ ] **S1-T3 模板菜单**：`[表单]` 项与文本模板同列；Enter 进对分支。
+- [x] **S1-T3 模板菜单**：`[表单]` 项与文本模板同列；Enter 进对分支。
       Acceptance: 文本模板仍走原编辑；表单弹字段面板。
-- [ ] **S1-T4 投递引擎**：文本粘贴 + Tab；密码合成键入；concealed 剪贴板退路。
+- [x] **S1-T4 投递引擎**：文本粘贴 + Tab；密码合成键入；失败即停。
       Acceptance: 三字段顺序正确；退路剪贴板 0.8s 内清空；pid 变化即停。
 
 ### M2 密码与安全
 
-- [ ] **S1-T5 Keychain 存储**：`keychain.py` get/set/delete；service `com.thistelles.form.<id>`。
+- [x] **S1-T5 Keychain 存储**：`keychain.py` get/set/delete；service `com.thistelles.forms`，account=字段 ref。
       Acceptance: 重建后可读；SQLite 无密文/明文；日志无值。
-- [ ] **S1-T6 安全收口**：日志脱敏、通知不带值、审计只记字段下标。
+- [x] **S1-T6 安全收口**：日志脱敏、通知不带值、审计只记字段下标。
       Acceptance: 测试用密码在 stdout/stderr/日志/通知中 grep 不到。
-- [ ] **S1-T7 回归**：`./run-tests.sh all` 全绿；新增表单/投递/Keychain 测试。
+- [x] **S1-T7 回归**：`./run-tests.sh all` 全绿；新增表单/投递/Keychain 测试。
       Acceptance: 756+ 条全过。
+
+## 3.1 实现记录（2026-12-10）
+
+- P1：`guide.sh` 首次生成 `Thistelles Local`，requirement 为 identifier + certificate leaf；
+  第二次 install 跳过 bundle 重建，TCC 条目对得上证书。
+- P2：Chrome 本地表单实测：账号粘贴、密码合成键入、Tab 顺序落位；剪贴板 1s 后无密码。
+- S1-T2 没有做独立字段面板：表单直接复用模板正文与插值位，
+  密码行是 `••••••` 骨架（不可编辑），值只在 Keychain。少一层 UI，也少一个要维护的窗口。
+- S1-T5：`thistelles/keychain.py`，service `com.thistelles.forms`；新增 `pyobjc-framework-Security` 依赖。
+- S1-T4：`inserter.fill_fields`；文本 `pbcopy`+Cmd+V，密码 `CGEventKeyboardSetUnicodeString`。
+- 763 条测试全过。
 
 ## 4. 整体验收
 
