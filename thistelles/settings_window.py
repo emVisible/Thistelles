@@ -566,7 +566,22 @@ class SettingsPanel(NSObject):
         scroll.setDrawsBackground_(False)
         scroll.setBackgroundColor_(NSColor.clearColor())
         scroll.contentView().setDrawsBackground_(False)
-        content = NSView.alloc().initWithFrame_(((0, 0), (560, 760)))
+        try:
+            from AppKit import NSScrollerKnobStyleLight, NSScrollerStyleOverlay
+            scroll.setAppearance_(
+                __import__("AppKit").NSAppearance.appearanceNamed_(
+                    __import__("AppKit").NSAppearanceNameDarkAqua
+                )
+            )
+            scroll.setScrollerStyle_(NSScrollerStyleOverlay)
+            scroll.setScrollerKnobStyle_(NSScrollerKnobStyleLight)
+            scroll.setAutohidesScrollers_(True)
+            scroller = scroll.verticalScroller()
+            if scroller is not None:
+                scroller.setAlphaValue_(0.45)
+        except Exception:
+            pass
+        content = NSView.alloc().initWithFrame_(((0, 0), (560, 1000)))
         content.setAppearance_(
             __import__("AppKit").NSAppearance.appearanceNamed_(
                 __import__("AppKit").NSAppearanceNameDarkAqua
@@ -576,10 +591,20 @@ class SettingsPanel(NSObject):
         root.addSubview_(scroll)
         self._content_scroll = scroll
 
-        state = {"y": 720}
+        state = {"y": 960}
 
         def mark(name):
-            self._section_marks[name] = state["y"] + 26
+            # 左栏已经有分区，右栏也要有标题与间距，不能还是一条直列。
+            state["y"] -= 30
+            header = NSTextField.labelWithString_(name)
+            header.setFrame_(NSMakeRect(24, state["y"] + 8, 240, 22))
+            header.setFont_(NSFont.systemFontOfSize_weight_(13, 0.3))
+            header.setTextColor_(NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                0.61, 0.56, 0.94, 1.0
+            ))
+            content.addSubview_(header)
+            self._section_marks[name] = state["y"] + 24
+            state["y"] -= 8
 
         def add_label_row(text):
             lb = _label(text)
@@ -810,8 +835,10 @@ class SettingsPanel(NSObject):
     # ── 事件路由 ─────────────────────────────────────────────────
 
     def closePressed_(self, sender):
+        # 无边框窗口没有 NSWindowStyleMaskClosable，performClose_ 不会关窗；
+        # 直接 close，才能触发 windowWillClose_ 并把 self.window 置空。
         if self.window is not None:
-            self.window.performClose_(None)
+            self.window.close()
 
     def sectionPressed_(self, sender):
         name = str(sender.representedObject() or "")

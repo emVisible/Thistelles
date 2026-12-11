@@ -107,6 +107,38 @@ class NoAccidentalSelectors(unittest.TestCase):
         for name in ("thistelles.settings_window", "thistelles.palette"):
             importlib.import_module(name)
 
+    def test_settings_panel_can_close(self):
+        """无边框窗口没有 closable mask，performClose_ 关不掉；必须直接 close。"""
+        import sys
+
+        sys.path.insert(0, str(REPO))
+        from thistelles.testing import init_test_app
+        app = init_test_app()
+        from thistelles import config
+        from thistelles.settings_window import SettingsPanel
+
+        class _H:
+            def config_get(self, key, default=None):
+                return config.DEFAULTS.get(key, default)
+
+            def apply_config(self, *a, **k):
+                pass
+
+            def suspend_global_hotkeys(self):
+                pass
+
+            def resume_global_hotkeys(self):
+                pass
+
+            def version_string(self):
+                return "test"
+
+        panel = SettingsPanel.alloc().initWithApp_(_H())
+        panel.show()
+        self.assertIsNotNone(panel.window)
+        panel.closePressed_(None)
+        self.assertIsNone(panel.window)
+
     def test_settings_panel_actually_builds(self):
         """导入还不够——必须真的建一次窗口。
 
