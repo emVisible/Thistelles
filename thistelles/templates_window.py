@@ -24,8 +24,7 @@ class TemplatesPanel(snippets_window.SnippetsPanel):
     """把片段窗口的数据源换成模板。"""
 
     def _reload_rows(self):
-        # 表单不是文本模板，正文里有不可编辑的密码骨架；这里只编辑文本模板。
-        table = [t for t in tpl.all_templates() if not t.get("fields")]
+        table = tpl.all_templates()
         self._tokens = [t["name"] for t in table]
         if self.table is not None:
             self.table.reloadData()
@@ -40,7 +39,11 @@ class TemplatesPanel(snippets_window.SnippetsPanel):
             return
         self.tokenField.setStringValue_(name)
         self.bodyView.setString_(data["body"])
-        self._set_status("")
+        self._set_status(
+            "表单：密码行写 {{secret}}；保存后菜单里会出现 [表单] 标记"
+            if data.get("fields")
+            else ""
+        )
 
     def _selected_token(self):
         row = self.table.selectedRow() if self.table is not None else -1

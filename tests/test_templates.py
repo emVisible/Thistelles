@@ -70,6 +70,30 @@ class Layout(unittest.TestCase):
         self.assertEqual(T.slot_positions(segs), [(3, "")])
 
 
+class FormBody(unittest.TestCase):
+    def test_secret_token_makes_a_form(self):
+        fields = T.form_fields_from_body(
+            "测试表单", "姓名：{姓名}\n密码：{{secret}}\n备注：{备注}"
+        )
+        self.assertEqual([f["kind"] for f in fields], ["text", "secret", "text"])
+        self.assertEqual(fields[1]["ref"], "form:测试表单:密码")
+
+    def test_plain_body_stays_text(self):
+        self.assertIsNone(T.form_fields_from_body("文本", "只是文字：{值}"))
+
+    def test_save_derives_fields(self):
+        import tempfile
+
+        db = str(Path(tempfile.mkdtemp()) / "t.db")
+        T.save_template("测试表单", "账号：{账号}\n密码：{{secret}}", db)
+        got = T.get_template("测试表单", db)
+        self.assertEqual([f["kind"] for f in got["fields"]], ["text", "secret"])
+        self.assertEqual(got["fields"][1]["ref"], "form:测试表单:密码")
+
+    def test_render_masks_secret(self):
+        self.assertEqual(T.render_body("密码：{{secret}}"), "密码：••••••")
+
+
 class Storage(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.mkdtemp()

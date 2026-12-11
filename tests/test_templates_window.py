@@ -73,7 +73,9 @@ class TemplatesWindow(unittest.TestCase):
     def test_builds_and_lists_templates(self):
         p = self._panel()
         self.assertIsNotNone(p.window, "窗口必须真的建起来")
-        self.assertEqual(p._tokens, ["会议纪要", "代码审查", "缺陷报告"])
+        self.assertEqual(
+            p._tokens, ["会议纪要", "代码审查", "缺陷报告", "登录 · 账号密码"]
+        )
 
     def test_save_adds_template(self):
         from thistelles import templates as tpl

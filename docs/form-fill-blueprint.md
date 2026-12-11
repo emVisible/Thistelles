@@ -50,9 +50,9 @@ tier: standard
 - [x] **S1-T2 表单正文**：密码行是 `••••••` 骨架（不可编辑），账号是插值位；Enter 投递、Esc 取消。
       Acceptance: 四字段可填；密码不明文显示；Esc 不投递。
 - [x] **S1-T3 模板菜单**：`[表单]` 项与文本模板同列；Enter 进对分支。
-      Acceptance: 文本模板仍走原编辑；表单弹字段面板。
+      Acceptance: 文本模板仍走原编辑；表单进入正文模式。
 - [x] **S1-T4 投递引擎**：文本粘贴 + Tab；密码合成键入；失败即停。
-      Acceptance: 三字段顺序正确；退路剪贴板 0.8s 内清空；pid 变化即停。
+      Acceptance: 三字段顺序正确；密码不进剪贴板；pid 变化即停。
 
 ### M2 密码与安全
 
@@ -61,7 +61,9 @@ tier: standard
 - [x] **S1-T6 安全收口**：日志脱敏、通知不带值、审计只记字段下标。
       Acceptance: 测试用密码在 stdout/stderr/日志/通知中 grep 不到。
 - [x] **S1-T7 回归**：`./run-tests.sh all` 全绿；新增表单/投递/Keychain 测试。
-      Acceptance: 756+ 条全过。
+      Acceptance: 769 条全过。
+- [x] **S1-T8 自定义表单**：在模板编辑器里把密码行写成 `{{secret}}` 即成为表单；保存时自动生成 `fields`。
+      Acceptance: 新建「账号/密码」模板后，菜单出现 `[表单]` 标记，数据落到 `fields`。
 
 ## 3.1 实现记录（2026-12-10）
 
@@ -71,6 +73,8 @@ tier: standard
 - S1-T2 没有做独立字段面板：表单直接复用模板正文与插值位，
   密码行是 `••••••` 骨架（不可编辑），值只在 Keychain。少一层 UI，也少一个要维护的窗口。
 - S1-T5：`thistelles/keychain.py`，service `com.thistelles.forms`；新增 `pyobjc-framework-Security` 依赖。
+- S1-T8：没有新窗口。模板编辑器里写 `{{secret}}` 就是密码字段；`save_template`
+  自动从正文生成 `fields`。内置登录表单也改成这个标记，老库启动时自动迁移。
 - S1-T4：`inserter.fill_fields`；文本 `pbcopy`+Cmd+V，密码 `CGEventKeyboardSetUnicodeString`。
 - 763 条测试全过。
 

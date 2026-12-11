@@ -1572,7 +1572,7 @@ class Palette(NSObject):
         data = tpl.get_template(name)
         if data is None:
             return False
-        segments = tpl.parse(data["body"])
+        segments = tpl.parse(tpl.render_body(data["body"]))
         body = "".join(s.value if s.kind == "text" else "" for s in segments)
         spans = tpl.skeleton_spans(segments)
         slots = tpl.slot_positions(segments)

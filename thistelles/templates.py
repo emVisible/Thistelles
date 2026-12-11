@@ -156,7 +156,7 @@ BUILTIN = [
 # 内置表单：账号 + 密码。body 里密码行是骨架，不可编辑；
 # 真正的密码在 Keychain，投递时才取。账号是普通插值位，每次可改。
 FORM_LOGIN_NAME = "登录 · 账号密码"
-FORM_LOGIN_BODY = "账号：{账号}\n密码：••••••"
+FORM_LOGIN_BODY = "账号：{账号}\n密码：{{secret}}"
 FORM_LOGIN_FIELDS = [
     {"key": "username", "label": "账号", "kind": "text"},
     {
@@ -164,9 +164,44 @@ FORM_LOGIN_FIELDS = [
         "label": "密码",
         "kind": "secret",
         "store": "keychain",
-        "ref": "login",
+        "ref": f"form:{FORM_LOGIN_NAME}:密码",
     },
 ]
+
+
+SECRET_TOKEN = "{{secret}}"
+SECRET_MASK = "••••••"
+
+
+def render_body(body: str) -> str:
+    """面板里显示的表单正文：密码标记换成圆点，仍是一段不可编辑的骨架。"""
+    return (body or "").replace(SECRET_TOKEN, SECRET_MASK)
+
+
+def form_fields_from_body(name: str, body: str) -> list[dict] | None:
+    """有 {{secret}} 的行才把整个模板升级成表单。
+
+    每行取第一个中文/英文冒号前的内容当标签；密码行标成 secret，
+    Keychain ref 用 `form:<模板名>:<标签>`。改名会换 ref，
+    等于密码要重设——v1 接受这个取舍，免得再引一张 id 表。
+    """
+    if SECRET_TOKEN not in (body or ""):
+        return None
+    fields: list[dict] = []
+    for line in (body or "").splitlines():
+        for sep in ("：", ":"):
+            if sep in line:
+                label = line.split(sep, 1)[0].strip()
+                if not label:
+                    continue
+                secret = SECRET_TOKEN in line
+                field = {"key": label, "label": label, "kind": "secret" if secret else "text"}
+                if secret:
+                    field["store"] = "keychain"
+                    field["ref"] = f"form:{name}:{label}"
+                fields.append(field)
+                break
+    return fields or None
 
 
 def _db_path(db_path=None) -> str:
@@ -193,6 +228,17 @@ def _connect(db_path=None) -> sqlite3.Connection:
     if "fields" not in cols:
         conn.execute("ALTER TABLE template ADD COLUMN fields TEXT")
         conn.commit()
+    # 旧内置表单的密码行是字面圆点，改成标记，编辑器才能识别它。
+    conn.execute(
+        "UPDATE template SET body = ?, fields = ? WHERE name = ? AND body = ?",
+        (
+            FORM_LOGIN_BODY,
+            json.dumps(FORM_LOGIN_FIELDS, ensure_ascii=False),
+            FORM_LOGIN_NAME,
+            "账号：{账号}\n密码：••••••",
+        ),
+    )
+    conn.commit()
     return conn
 
 
@@ -284,10 +330,12 @@ def save_template(name: str, body: str, db_path=None) -> bool:
         logger.exception("templates: open failed")
         return False
     try:
+        fields = form_fields_from_body(name, body)
         conn.execute(
-            "INSERT INTO template (name, body) VALUES (?, ?) "
-            "ON CONFLICT(name) DO UPDATE SET body = excluded.body",
-            (name, body),
+            "INSERT INTO template (name, body, fields) VALUES (?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET body = excluded.body, "
+            "fields = excluded.fields",
+            (name, body, json.dumps(fields, ensure_ascii=False) if fields else None),
         )
         conn.commit()
         return True
