@@ -170,7 +170,7 @@ UI_STRINGS = {
         "palette_send": "↩ 送出 · ⇧↩ 换行 · # 选技能 · ; 选片段",
         "palette_skill_more": "还有 {} 个技能，继续输入缩小范围",
         "palette_template_pick": "←→ 选模板 · ↩ 进入 · 直接打字则是草稿",
-        "palette_template_hint": "Tab 跳到下一处 · Esc 退出模板",
+        "palette_template_hint": "Tab 下一处 · ⌘↩ 或长按 ↩ 送出 · Esc 退出",
         "palette_template_locked": "模板内容不可删，按 Esc 退出模板",
         "palette_tag_preview": "片段原文",
         "palette_tab": "⇥ 补全 · ↩ 送出",
@@ -273,7 +273,7 @@ UI_STRINGS = {
         "palette_send": "↩ Send · ⇧↩ Line · # skills · ; snippets",
         "palette_skill_more": "{} more skills — keep typing to narrow",
         "palette_template_pick": "←→ pick template · ↩ enter · ⌘←→ always switches · type to draft",
-        "palette_template_hint": "Tab next slot · Esc leaves",
+        "palette_template_hint": "Tab next · ⌘↩ or hold ↩ sends · Esc leaves",
         "palette_template_locked": "Template text is fixed. Press Esc to leave.",
         "palette_tag_preview": "Snippet source",
         "palette_tab": "⇥ Complete · ↩ Send",
@@ -1181,6 +1181,15 @@ class VoiceInputApp(rumps.App):
             if not self._ask_secret(str(field.get("label") or "密码"), ref):
                 return False
         return True
+
+    def reset_form_secret(self, fields) -> bool:
+        """⌥↩：重新问一次密码并覆盖 Keychain。"""
+        for field in fields or []:
+            if field.get("kind") != "secret":
+                continue
+            ref = str(field.get("ref") or "login")
+            return self._ask_secret(str(field.get("label") or "密码"), ref)
+        return False
 
     def _ask_secret(self, label: str, ref: str) -> bool:
         from AppKit import NSAlert, NSMakeRect, NSSecureTextField

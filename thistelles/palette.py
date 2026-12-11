@@ -1364,6 +1364,16 @@ class Palette(NSObject):
         现在只问三件事：这个键归谁（能力自己认领）、那个能力现在可用吗
         （能力自己声明）、认领之后要做什么（返回动作名，这里执行）。
         """
+        flags = int(event.modifierFlags())
+        if (
+            self._form
+            and int(event.keyCode()) in (36, 76)
+            and flags & FLAG_ALT
+            and not flags & FLAG_CMD
+        ):
+            # ⌥↩：重设这张表单的密码。没有这个入口，密码一旦存下就只能删表重建。
+            self.app.reset_form_secret(self._form)
+            return True
         key = self._snapshot_key(event)
         when = self._snapshot_when(key)
         name, result = self._capabilities.dispatch(key, when)

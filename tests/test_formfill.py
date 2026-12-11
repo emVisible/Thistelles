@@ -84,6 +84,22 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ResetSecret(unittest.TestCase):
+    def test_reset_asks_for_the_secret_field(self):
+        from types import SimpleNamespace
+
+        from thistelles import main
+
+        seen = []
+        app = SimpleNamespace(_ask_secret=lambda label, ref: seen.append((label, ref)) or True)
+        fields = [
+            {"label": "账号", "kind": "text"},
+            {"label": "密码", "kind": "secret", "ref": "form:x:密码"},
+        ]
+        self.assertTrue(main.VoiceInputApp.reset_form_secret(app, fields))
+        self.assertEqual(seen, [("密码", "form:x:密码")])
+
+
 class CommitForm(unittest.TestCase):
     """commit_form 只做两件事：把密码换成 Keychain 里的值，然后交给 fill_fields。"""
 
