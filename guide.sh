@@ -119,6 +119,15 @@ _resolve_path() {
     echo "$p"
 }
 
+_rm_app_bundle() {
+    # 上一次安装会把 stdlib 设成只读（让 cdhash 稳定）。直接 rm -rf 会因为
+    # Permission denied 中途退出，留下一个只有 Contents/lib 的半截 bundle——
+    # 下一次 install 又会在同一个地方失败，看起来就是「装完自己退了」。
+    [[ -d "$APP_BUNDLE" ]] || return 0
+    chmod -R u+w "$APP_BUNDLE" 2>/dev/null || true
+    rm -rf "$APP_BUNDLE"
+}
+
 _make_app() {
     _ensure_uv
     local pybin; pybin="$(uv tool dir)/thistelles/bin/python3"
@@ -161,7 +170,7 @@ _make_app() {
     if [[ "${THISTELLES_REBUILD:-0}" == "1" ]]; then
         echo "==> THISTELLES_REBUILD=1 → 强制重建"
     elif [[ -d "$APP_BUNDLE" && -f "$stamp_file" ]] && [[ "$(cat "$stamp_file" 2>/dev/null)" == "$want_stamp" ]]; then
-        local same_hash; same_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}')"
+        local same_hash; same_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' || true)"
         if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
             echo "==> $APP 无需重建（运行时与版本未变，cdhash ${same_hash:0:12} 保持不变）"
             echo "    代码更新已通过 site-packages 生效；辅助功能授权仍然有效。"
@@ -171,7 +180,7 @@ _make_app() {
     fi
 
     echo "==> Building $APP_BUNDLE (v$ver)"
-    rm -rf "$APP_BUNDLE"
+    _rm_app_bundle
     mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
     # 关键：把解释器「实体拷贝」进包内（而非符号链接——链接会被内核
@@ -491,7 +500,7 @@ _uninstall_common() {
         echo "==> Removed login item"
     fi
     if [[ -d "$APP_BUNDLE" ]]; then
-        rm -rf "$APP_BUNDLE"
+        _rm_app_bundle
         echo "==> Removed $APP_BUNDLE"
     fi
 
@@ -716,7 +725,7 @@ cmd_doctor() {
     # 唯一可信的两个来源：
     #   a) TCC 数据库里这条 entry 的 csreq 是否包含当前 cdhash；
     #   b) 应用自己写的日志（ax_trusted=...）。
-    local cur_hash; cur_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' 2>/dev/null)"
+    local cur_hash; cur_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' 2>/dev/null || true)"
     local ax="unknown"
     if [[ -z "$ver" || ! -d "$APP_BUNDLE" ]]; then
         ax="skip"
@@ -747,7 +756,7 @@ cmd_doctor() {
         # 不要在这里用 `_app_python` 再探一次 AX —— 那是 doctor 从 shell 起的子进程，
         # 会**继承终端（Orca/Warp）的辅助功能授权**，报出 True 而应用日志是 False。
         # 拿父进程的权限冒充应用进程的权限，是这里最容易犯的错。只信应用自己写的日志。
-        local cur_hash; cur_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}')"
+        local cur_hash; cur_hash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' || true)"
         # ax_trusted 只在失败分支写，所以这里它必然是 False —— 只用来解释原因，
         # 不用来判断「当前是否已恢复」。恢复与否看 hotkey 是否 ready（上一段已判）。
         local app_ax=""
@@ -790,7 +799,7 @@ print({0:"not_determined",1:"granted",2:"denied",3:"restricted"}.get(s,"unknown"
     #    前者能查；后者只能靠「移除再添加」刷新，所以这里至少要把当前 cdhash 打出来，
     #    让用户下次排查时能对上系统设置里那条记录。
     if [[ -d "$APP_BUNDLE" ]]; then
-        local cdhash; cdhash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}')"
+        local cdhash; cdhash="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | awk -F= '/^CDHash=/ {print $2}' || true)"
         if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
             echo "✅ 签名完整 (cdhash ${cdhash:0:12})"
         else
@@ -804,7 +813,7 @@ print({0:"not_determined",1:"granted",2:"denied",3:"restricted"}.get(s,"unknown"
 
     # 7b) bundle 身份与图标声明
     if [[ -d "$APP_BUNDLE" ]]; then
-        local ident; ident="$(codesign -dv "$APP_BUNDLE" 2>&1 | awk '/^Identifier=/ {sub(/^Identifier=/,""); print}')"
+        local ident; ident="$(codesign -dv "$APP_BUNDLE" 2>&1 | awk '/^Identifier=/ {sub(/^Identifier=/,""); print}' || true)"
         if [[ "$ident" == "com.thistelles.app" ]]; then
             echo "✅ bundle 身份正确 ($ident)"
         else
